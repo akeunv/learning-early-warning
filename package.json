@@ -1,0 +1,22 @@
+{
+  "name": "learning-early-warning",
+  "private": true,
+  "license": "MIT",
+  "workspaces": [
+    "services/api"
+  ],
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "check": "bash scripts/check.sh",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "markdownlint-cli2": "^0.24.2",
+    "prettier": "^3.4.2"
+  },
+  "overrides": {
+    "minimatch": "^11.0.10"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "config": {
+    "default": true,
+    // Prose wraps at about 100 characters; tables and code keep their own width.
+    "MD013": { "line_length": 100, "tables": false, "code_blocks": false },
+    // Lists use two-space indentation for continuation lines.
+    "MD007": { "indent": 2 },
+    // ADR and README titles repeat section names such as "Context".
+    "MD024": { "siblings_only": true },
+  },
+  "globs": ["**/*.md"],
+  "ignores": [
+    "node_modules/**",
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/coverage/**",
+  ],
+}

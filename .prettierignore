@@ -1,0 +1,5 @@
+# Markdown is formatted by hand and checked by markdownlint.
+*.md
+package-lock.json
+dist/
+coverage/
