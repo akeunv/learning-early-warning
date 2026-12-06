@@ -1,0 +1,15 @@
+# gitleaks configuration: the default rules, with installed and generated
+# folders left out of the working tree scan (`gitleaks dir`).
+title = "learning-early-warning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Installed dependencies, build output and git internals"
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)dist/''',
+  '''(^|/)coverage/''',
+  '''(^|/)\.git/''',
+]
