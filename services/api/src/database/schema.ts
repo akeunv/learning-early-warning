@@ -1,0 +1,121 @@
+import { sql } from 'drizzle-orm';
+import {
+  date,
+  index,
+  integer,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  unique,
+  uuid,
+} from 'drizzle-orm/pg-core';
+
+// Table and column names follow the project glossary; the comments name the
+// OULAD table each one mirrors so that the model features map back to it.
+
+const id = () =>
+  uuid('id')
+    .primaryKey()
+    .default(sql`uuidv7()`);
+
+const timestampWithZone = (name: string) =>
+  timestamp(name, { withTimezone: true, mode: 'date' });
+
+/** OULAD `courses.code_module`. */
+export const course = pgTable('course', {
+  id: id(),
+  code: text('code').notNull().unique(),
+});
+
+/** OULAD `courses.code_presentation`: one run of a course. */
+export const courseRun = pgTable(
+  'course_run',
+  {
+    id: id(),
+    courseId: uuid('course_id')
+      .notNull()
+      .references(() => course.id),
+    code: text('code').notNull(),
+    startDate: date('start_date', { mode: 'string' }).notNull(),
+    lengthDays: integer('length_days').notNull(),
+  },
+  (table) => [unique().on(table.courseId, table.code)],
+);
+
+/** OULAD `studentInfo.id_student`. Holds no name or other identifying data. */
+export const learner = pgTable('learner', {
+  id: id(),
+  createdAt: timestampWithZone('created_at').notNull().defaultNow(),
+});
+
+/** OULAD `studentRegistration`. */
+export const enrollment = pgTable(
+  'enrollment',
+  {
+    id: id(),
+    learnerId: uuid('learner_id')
+      .notNull()
+      .references(() => learner.id),
+    courseRunId: uuid('course_run_id')
+      .notNull()
+      .references(() => courseRun.id),
+    registeredAt: timestampWithZone('registered_at').notNull().defaultNow(),
+    unregisteredAt: timestampWithZone('unregistered_at'),
+  },
+  (table) => [
+    unique().on(table.learnerId, table.courseRunId),
+    index().on(table.courseRunId),
+  ],
+);
+
+/** OULAD `vle`: one learning material site. */
+export const material = pgTable(
+  'material',
+  {
+    id: id(),
+    courseRunId: uuid('course_run_id')
+      .notNull()
+      .references(() => courseRun.id),
+    activityType: text('activity_type').notNull(),
+    title: text('title').notNull(),
+  },
+  (table) => [index().on(table.courseRunId)],
+);
+
+export const assessmentType = pgEnum('assessment_type', ['TMA', 'CMA', 'Exam']);
+
+/** OULAD `assessments`. `weight` is a percentage of the run's grade. */
+export const assessment = pgTable(
+  'assessment',
+  {
+    id: id(),
+    courseRunId: uuid('course_run_id')
+      .notNull()
+      .references(() => courseRun.id),
+    assessmentType: assessmentType('assessment_type').notNull(),
+    dueAt: timestampWithZone('due_at').notNull(),
+    weight: integer('weight').notNull(),
+  },
+  (table) => [index().on(table.courseRunId)],
+);
+
+/** OULAD `studentAssessment`. `score` stays empty until the work is graded. */
+export const submission = pgTable(
+  'submission',
+  {
+    id: id(),
+    assessmentId: uuid('assessment_id')
+      .notNull()
+      .references(() => assessment.id),
+    learnerId: uuid('learner_id')
+      .notNull()
+      .references(() => learner.id),
+    submittedAt: timestampWithZone('submitted_at').notNull().defaultNow(),
+    score: integer('score'),
+  },
+  (table) => [
+    unique().on(table.assessmentId, table.learnerId),
+    index().on(table.learnerId),
+  ],
+);

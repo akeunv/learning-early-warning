@@ -21,6 +21,11 @@ export default tseslint.config(
     },
   },
   {
+    // Asymmetric matchers such as expect.any(String) are typed as any.
+    files: ['test/**/*.ts', 'src/**/*.spec.ts'],
+    rules: { '@typescript-eslint/no-unsafe-assignment': 'off' },
+  },
+  {
     files: ['**/*.js'],
     extends: [tseslint.configs.disableTypeChecked],
   },
