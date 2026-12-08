@@ -23,41 +23,51 @@ Learning Early Warning은 온라인 강좌의 튜터가 도움이 필요할 수 
 - [ADR 0005: API 에러 응답 - RFC 9457 Problem Details](docs/adr/0005-api-error-responses.ko.md)
 - [ADR 0006: API 컨테이너 이미지 - 권한 없이 실행하는 Debian slim 기반 최소 이미지](docs/adr/0006-api-container-image.ko.md)
 - [ADR 0007: API 컨테이너 이미지 스캔 - 병합 전에 내보낸 이미지를 Trivy로 스캔](docs/adr/0007-api-image-scan.ko.md)
+- [ADR 0008: Terraform 상태 - 기반 층이 만드는 S3 버킷, 로컬 상태에서 시작](docs/adr/0008-terraform-state-storage.ko.md)
+- [ADR 0009: CI 이미지 게시 - `main` 브랜치만 신뢰하는 GitHub OIDC 역할](docs/adr/0009-ci-image-publishing.ko.md)
+- [ADR 0010: 실행 층 - 기본 VPC의 EC2 인스턴스 한 대, Session Manager로만 접속](docs/adr/0010-runtime-host-and-access.ko.md)
 
 ## 빌드와 실행
 
 이 서비스는 docker compose 스택으로 실행되며, 실행하려면 Docker가 필요합니다. 스택은 PostgreSQL을
 시작하고, 한 번 실행하고 끝나는 `migrate` 서비스로 데이터베이스 마이그레이션을 적용한 뒤 API를
 시작합니다. 데이터베이스 비밀번호는 저장소 루트의 `.env`에서 읽고, git은 이 파일을 무시합니다.
-`.env.example`에 설정 항목이 있습니다. 스택을 시작하고 데이터베이스에 합성 데이터를 넣으려면 저장소
-루트에서 다음 명령을 차례로 실행합니다.
+스택을 시작하고 데이터베이스에 합성 데이터를 넣으려면 저장소 루트에서 다음 명령을 차례로 실행합니다.
+첫 명령이 `.env.example`을 `.env`로 복사하면, 다음 명령을 실행하기 전에 `.env`의
+`POSTGRES_PASSWORD`에 비밀번호를 적습니다.
 
 ```bash
-cp .env.example .env                                   # .env를 만든 뒤 POSTGRES_PASSWORD 값 입력
+cp .env.example .env                                   # .env.example을 .env로 복사
 docker compose up --build --detach --wait              # API 이미지를 빌드하고 스택 시작
 docker compose run --rm migrate node dist/cli/seed.js  # 합성 강좌와 학습자 추가
 ```
 
 시드 명령은 기본값으로 학습자 2,000명(`--learners`)을 난수 시드(`--seed`, 기본값 1)에서 만들고, 같은
 시드는 같은 행을 만듭니다. 학습자가 이미 있는 데이터베이스는 바꾸지 않으며, `--reset`을 주면 도메인
-테이블을 먼저 비웁니다. 스택은 API를 `127.0.0.1:3000`에, PostgreSQL을 `127.0.0.1:5432`에 공개합니다.
+테이블을 먼저 비웁니다.
 
-다음 명령으로 스택이 요청에 답하는지 확인합니다. 첫 명령은 API가 PostgreSQL에 연결되어 있으면 상태
-200을 돌려주고, 두 번째 명령은 시드 명령이 넣은 개설 목록을 돌려줍니다.
+다음 명령으로 스택이 요청에 답하는지 확인합니다. 스택의 API는 `127.0.0.1:3000`에서 요청을 받고,
+PostgreSQL은 `127.0.0.1:5432`에서 연결을 받습니다. 첫 명령은 API가 PostgreSQL에 연결되어 있으면 상태
+200을 돌려주고, 두 번째 명령은 강좌의 개설(course run) 목록을 돌려줍니다. 이 목록에는 시드 명령이
+만든 합성 개설이 들어 있습니다.
 
 ```bash
 curl -i http://127.0.0.1:3000/health/ready  # API와 데이터베이스 연결 확인
 curl http://127.0.0.1:3000/course-runs      # 합성 개설 목록 보기
 ```
 
-개발할 때는 API를 호스트에서 실행하고 스택의 PostgreSQL에 붙일 수도 있습니다. API는 `.nvmrc`에 적힌
-버전인 Node.js 26에서 실행됩니다. 루트 `package.json`이 TypeScript 부분을 npm workspaces로 묶으므로,
-저장소 루트에서 `npm ci`를 한 번 실행하면 모든 부분의 의존성이 설치됩니다.
+개발할 때는 API를 PC에서 직접 실행하고 스택의 PostgreSQL에 연결할 수도 있습니다. API는 `.nvmrc`에
+적힌 버전인 Node.js 26에서 실행됩니다. 루트 `package.json`이 TypeScript 부분을 npm workspaces로
+묶으므로, 저장소 루트에서 `npm ci`를 한 번 실행하면 모든 부분의 의존성이 설치됩니다. PC에서 실행하는
+API는 `services/api/.env`의 `DATABASE_URL`로 PostgreSQL에 연결하므로, 두 번째 명령으로 이 파일을
+만든 뒤 `DATABASE_URL`의 비밀번호 `change-me`를 루트 `.env`의 `POSTGRES_PASSWORD`와 같은 값으로
+바꿉니다. PC의 API와 스택의 API는 같은 3000번 포트를 쓰므로, PC에서 API를 시작하기 전에 스택의 API
+컨테이너를 멈춥니다.
 
 ```bash
 npm ci                                            # 잠금 파일대로 의존성 설치
-cp services/api/.env.example services/api/.env    # API용 .env를 만든 뒤 DATABASE_URL에 비밀번호 입력
-docker compose stop api                           # 호스트의 API가 쓸 3000번 포트 비우기
+cp services/api/.env.example services/api/.env    # 설정 예시를 services/api/.env로 복사
+docker compose stop api                           # 스택의 API 컨테이너 멈추기
 npm run start:dev --workspace services/api        # API 시작, 파일이 바뀌면 다시 시작
 ```
 
@@ -87,12 +97,113 @@ API는 헬스 체크 엔드포인트 두 개도 제공합니다. `GET /health/li
 200을 돌려줍니다. `GET /health/ready`는 PostgreSQL이 쿼리에 답하면 상태 200을, 답하지 않으면 상태
 503을 돌려주며, docker compose 스택은 이 엔드포인트를 API의 헬스 체크로 씁니다.
 
+## AWS 배포
+
+`infra/aws/`의 Terraform 코드는 docker compose 스택을 AWS의 시드니 리전(`ap-southeast-2`)에
+배포합니다. 이 코드는 두 층으로 나뉘고, 층마다 Terraform 상태를 따로 둡니다.
+
+- 기반 층(`infra/aws/foundation`)은 한 번 만들고 계속 둡니다. 기반 층에는 두 층의 Terraform 상태를
+  담는 S3 버킷, API 이미지를 담는 ECR 저장소, CI가 `main`의 커밋마다 API 이미지를 ECR에 올릴 때 쓰는
+  IAM 역할, 이메일로 알리는 월 비용 예산이
+  있습니다([ADR 0008](docs/adr/0008-terraform-state-storage.ko.md),
+  [ADR 0009](docs/adr/0009-ci-image-publishing.ko.md)).
+- 실행 층(`infra/aws/runtime`)은 서비스를 시험하거나 시연할 때 만들고, 그 일이 끝나면 지웁니다. 실행
+  층에는 compose 스택을 실행하는 EC2 인스턴스 한 대, 들어오는 규칙이 없는 그 인스턴스의 보안 그룹,
+  그 인스턴스의 IAM 역할이 있습니다([ADR 0010](docs/adr/0010-runtime-host-and-access.ko.md)).
+
+이 절의 명령에는 Terraform 1.10 이상, 이 리소스들을 만들 수 있는 계정으로 로그인한 AWS CLI, Docker,
+AWS CLI용 Session Manager 플러그인이 필요합니다. AWS 계정마다 다른 값인 예산 알림
+이메일(`terraform.tfvars`)과 상태 버킷 이름(`backend.hcl`)은 git이 무시하는 파일에 둡니다.
+
+다음 명령은 기반 층의 설정 예시를 복사합니다. 복사한 뒤 `terraform.tfvars`의 `budget_alert_email`에
+예산 알림을 받을 이메일을 적습니다.
+
+```bash
+cd infra/aws/foundation
+cp terraform.tfvars.example terraform.tfvars    # 설정 예시 복사
+```
+
+상태 버킷은 기반 층을 처음 apply하기 전에는 없으므로, 첫 apply는 상태를 PC에 둡니다. 다음 명령은
+backend를 local로 바꾸는 override 파일을 만들고, 기반 층을 apply한 뒤 override 파일을 지웁니다.
+
+```bash
+printf 'terraform {\n  backend "local" {}\n}\n' >backend_override.tf    # backend를 local로 바꾸는 override 파일 만들기
+terraform init
+terraform apply
+rm backend_override.tf                                                  # override 파일 지우기
+```
+
+다음 명령은 상태를 버킷으로 옮깁니다. `cp` 뒤에 `backend.hcl`의 `bucket`에 apply가 출력한
+`state_bucket_name` 값을 적고, 그다음 `terraform init`을 실행합니다.
+
+```bash
+cp backend.hcl.example backend.hcl                          # 설정 예시 복사
+terraform init -backend-config=backend.hcl -migrate-state   # 상태를 버킷으로 옮기기
+```
+
+GitHub 시크릿 `AWS_ECR_PUSH_ROLE_ARN`에 기반 층이 만든 역할의 ARN을 넣으면, 그때부터 CI가 `main`의
+커밋마다 API 이미지를 ECR에 올립니다. 이미지의 태그는 커밋 SHA 전체입니다.
+
+```bash
+gh secret set AWS_ECR_PUSH_ROLE_ARN --body "$(terraform output -raw ci_ecr_push_role_arn)"
+```
+
+`main`에 없는 커밋을 AWS에서 실행하려면, 그 커밋의 API 이미지를 PC에서 빌드해 `local-`로 시작하는
+태그로 ECR에 올립니다. 다음 명령은 저장소 루트에서 실행합니다.
+`docker push --platform linux/amd64`는 인스턴스의 플랫폼용 이미지 하나만 올립니다.
+
+```bash
+registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.ap-southeast-2.amazonaws.com"
+image="$registry/learning-early-warning/api:local-$(git rev-parse --short HEAD)"
+aws ecr get-login-password --region ap-southeast-2 | docker login --username AWS --password-stdin "$registry"
+docker build --file services/api/Dockerfile --tag "$image" .
+docker push --platform linux/amd64 "$image"
+```
+
+실행 층도 `backend.hcl`에서 상태 버킷 이름을 읽으며, 이 파일의 `bucket`에는 기반 층과 같은 버킷
+이름을 적습니다. `terraform apply`는 실행할 API 이미지의 태그를 받습니다. 태그는 CI가 올린 커밋 SHA
+전체이거나 `local-` 태그입니다. Terraform은 plan 단계에서 ECR의 태그를 조회하고, 태그가 없으면
+멈춥니다.
+
+```bash
+cd infra/aws/runtime
+cp backend.hcl.example backend.hcl          # 설정 예시 복사
+terraform init -backend-config=backend.hcl
+terraform apply -var image_tag=<tag>        # 커밋 SHA 전체, 또는 local-<짧은 SHA>
+```
+
+인스턴스는 처음 시작할 때 Docker를 설치하고, ECR에 로그인하고, 무작위 데이터베이스 비밀번호를 만든
+뒤 compose 스택을 시작합니다. 2026-12-08의 시험에서는 `terraform apply`를 시작하고 98초 뒤에
+인스턴스에서 API의 헬스 체크가 통과했습니다. 이 시험의 조건은 `ap-southeast-2a`의 기본 인스턴스 유형
+`c7i-flex.large`, Amazon Linux 2023 이미지 `ami-0447ae07d2969fb2e`, Docker 25.0.14, Docker Compose
+5.8.1이고, 인스턴스에는 캐시된 이미지가 없었습니다.
+
+인스턴스는 들어오는 포트를 열지 않으며, 엔지니어는 Session Manager로 인스턴스에 접속합니다. 실행
+층의 출력 `shell_session_command`는 인스턴스에 셸을 여는 명령이고, 출력 `port_forwarding_command`는
+PC의 `127.0.0.1:3000`을 인스턴스의 API로 전달하는 명령입니다. 포트 포워딩은 PC의 3000번 포트를
+쓰므로, PC에서 3000번 포트를 쓰는 API가 있으면 먼저 멈춥니다. 로컬 스택의 API 컨테이너는
+`docker compose stop api`로 멈춥니다. 다음 명령은 포트 포워딩 명령을 출력합니다. 출력된 명령을 두
+번째 터미널에서 실행하고, 실행된 채로 둡니다.
+
+```bash
+terraform output -raw port_forwarding_command   # 포트 포워딩 명령 출력
+```
+
+포트 포워딩이 실행되는 동안, 첫 번째 터미널에서 다음 명령으로 인스턴스의 API를 확인한 뒤 실행 층을
+지웁니다.
+
+```bash
+curl -i http://127.0.0.1:3000/health/ready  # 인스턴스의 API와 데이터베이스 연결 확인
+terraform destroy -var image_tag=<tag>      # 실행 층 지우기
+```
+
 ## 테스트와 CI
 
 `scripts/check.sh`는 모든 검사를 정해진 순서로 실행하고, 실패한 검사가 나오면 그 자리에서 멈춥니다.
 이 스크립트를 실행하려면 `npm ci`를 마친 Node.js와 실행 중인 Docker 엔진이 필요합니다. 통합 테스트와
-E2E 테스트가 PostgreSQL을 컨테이너로 띄우고, 이미지 빌드, 이미지 스캔, 링크 검사, 비밀 스캔이 버전을
-고정한 컨테이너에서 실행되기 때문입니다.
+E2E 테스트가 PostgreSQL을 컨테이너로 띄우고, 이미지 빌드가 Docker를 쓰며, 이미지 스캔, Terraform
+검사, 링크 검사, 비밀 스캔이 버전을 고정한 컨테이너에서 실행되기 때문입니다. Terraform 검증은 AWS
+provider를 내려받으므로 네트워크 연결도 필요합니다.
 
 ```bash
 bash scripts/check.sh
@@ -108,6 +219,10 @@ bash scripts/check.sh
 | 단위 테스트, 통합 테스트, E2E 테스트와 라인 커버리지 | Vitest, Testcontainers, Supertest | `services/api`, 라인 커버리지가 80% 미만이면 실패 |
 | 컨테이너 이미지 빌드 | Docker | `services/api/Dockerfile` |
 | 컨테이너 이미지 스캔 | Trivy | API 이미지. 수정 버전이 나온 높음, 치명 심각도의 취약점이 있으면 실패 |
+| Terraform 서식 | `terraform fmt` | `infra/` |
+| Terraform 검증 | `terraform validate` | `infra/aws/`의 층마다, 상태 버킷에 연결하지 않고 |
+| Terraform 린트 | TFLint (권장 Terraform 규칙) | `infra/` |
+| 인프라 설정 스캔 | Trivy | `infra/`. 코드의 주석이 이유와 함께 예외로 표시한 것을 빼고, 지적이 하나라도 있으면 실패 |
 | Markdown 린트 | markdownlint-cli2 | 저장소 안의 Markdown 파일 |
 | 내부 링크 검사 | lychee (오프라인) | 저장소 안 파일 사이의 링크, 제목으로 가는 링크 포함 |
 | 비밀 스캔 | gitleaks | git이 커밋할 수 있는 파일과 git 기록 |
@@ -131,11 +246,30 @@ CI는 GitHub Actions 워크플로 `.github/workflows/ci.yml`로 실행합니다.
 git 기록 전체를 받아 오고, `.nvmrc`대로 Node.js를 설치하고, `npm ci`를 실행한 뒤
 `bash scripts/check.sh`를 실행합니다. 그래서 PC와 CI는 같은 검사를 같은 순서로 실행합니다.
 
+`main`에 푸시하면 검사가 통과한 뒤 두 번째 잡인 게시 잡이 실행됩니다. 게시 잡은 API 이미지를
+빌드하고, 그 이미지에 같은 이미지 스캔을 실행한 뒤, 커밋 SHA 전체를 태그로 붙여 ECR에
+올립니다([ADR 0009](docs/adr/0009-ci-image-publishing.ko.md)). 이 저장소의 포크처럼 GitHub 시크릿
+`AWS_ECR_PUSH_ROLE_ARN`이 없으면, 게시 잡은 아무것도 올리지 않습니다.
+
 ## 측정
 
 ## 운영
 
 ## 감사의 글
+
+이 프로젝트는 오픈 소스 소프트웨어 위에 만들어졌습니다. 다음 프로젝트를 만들고 관리하는 분들께
+감사드립니다.
+
+- 서비스: Node.js, NestJS와 Express, Drizzle ORM, node-postgres, class-validator,
+  class-transformer, RxJS, PostgreSQL.
+- 테스트와 검사: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint, Prettier,
+  markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee, TFLint.
+- 컨테이너와 배포: Docker Compose, Terraform, Terraform AWS provider, GitHub Actions의
+  `aws-actions/configure-aws-credentials`와 `aws-actions/amazon-ecr-login`.
+
+Terraform은 HashiCorp의 상표입니다. Amazon Web Services와 AWS는 Amazon.com, Inc. 또는 그 계열사의
+상표입니다. 그 밖의 이름은 각 소유자의 상표입니다. 이 프로젝트는 이 README에 나오는 어떤 회사나
+프로젝트와도 제휴 관계가 없으며, 그 회사나 프로젝트의 후원이나 보증을 받지 않습니다.
 
 ## 라이선스
 
