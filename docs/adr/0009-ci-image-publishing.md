@@ -40,19 +40,19 @@ The following table compares this choice with the other ways that were considere
 GitHub issues an OIDC token that describes each job run, and the token carries fields called claims.
 The trust policy of the role checks two of them. The audience (`aud`) names where the token is meant
 to be used, and has to be `sts.amazonaws.com`, the AWS service that issues temporary credentials.
-The subject (`sub`) names the GitHub repository and branch that received the token, and has to be
-`repo:akeunv/learning-early-warning:ref:refs/heads/main`. A run for another branch, a pull request
-or another GitHub repository receives a token with a different subject, and AWS gives that token no
-credentials for the role. The role's permissions policy allows the actions that sign in to ECR, look
-up existing tags and push an image, and the lookup and push actions are limited to the ECR
-repository.
+The subject (`sub`) names the GitHub repository and branch that received the token, and has to have
+the form `repo:<owner>@<owner ID>/<name>@<repository ID>:ref:refs/heads/main`. A run for another
+branch, a pull request or another GitHub repository receives a token with a different subject, and
+AWS gives that token no credentials for the role.
 
-Only the publishing job can ask GitHub for an OIDC token (`id-token: write`); the check job keeps
-read-only access to the GitHub repository contents. The role's ARN (Amazon Resource Name, the full
-name that identifies an AWS resource) contains the AWS account ID, so the workflow reads the ARN
-from the GitHub secret `AWS_ECR_PUSH_ROLE_ARN` instead of from the code. The step that obtains the
-credentials turns on `mask-aws-account-id`, so the account ID is masked in the Actions logs that
-anyone signed in to GitHub can read once the GitHub repository is public.
+The role's permissions policy allows the actions that sign in to ECR, look up existing tags and push
+an image, and the lookup and push actions are limited to the ECR repository. Only the publishing job
+can ask GitHub for an OIDC token (`id-token: write`); the check job keeps read-only access to the
+GitHub repository contents. The role's ARN (Amazon Resource Name, the full name that identifies an
+AWS resource) contains the AWS account ID, so the workflow reads the ARN from the GitHub secret
+`AWS_ECR_PUSH_ROLE_ARN` instead of from the code. The step that obtains the credentials turns on
+`mask-aws-account-id`, so the account ID is masked in the Actions logs that anyone signed in to
+GitHub can read once the GitHub repository is public.
 
 The publishing job builds the API image again on its own virtual machine, so the image that it
 pushes is not the image that the check job scanned. The publishing job therefore runs the same
@@ -74,8 +74,10 @@ most recent images in the ECR repository and deletes the rest.
 - A branch other than `main` cannot publish an image. Trying the runtime layer on AWS before a merge
   uses an image pushed from a developer's PC with the developer's own AWS credentials, under a tag
   that starts with `local-`.
-- Renaming the GitHub repository or moving it to another owner changes the subject of the token, so
-  the trust policy has to change with it.
+- Renaming the GitHub repository, moving it to another owner, or deleting and creating it again
+  changes the subject of the token, so the trust policy has to change with it. A GitHub repository
+  that someone creates under the same name after this one is deleted has a different ID and cannot
+  use the role.
 - Images older than the 10 most recent are deleted, so an older commit has to be built and pushed
   again before it can run on AWS.
 - The publishing job builds and pushes the image only when the GitHub secret `AWS_ECR_PUSH_ROLE_ARN`

@@ -114,16 +114,20 @@ The Terraform code in `infra/aws/` deploys the docker compose stack to AWS, in t
   ([ADR 0010](docs/adr/0010-runtime-host-and-access.md)).
 
 The commands in this section need Terraform 1.10 or later, the AWS CLI signed in to an account that
-may create these resources, Docker, and the Session Manager plugin for the AWS CLI. The values that
-belong to one AWS account, the budget alert email in `terraform.tfvars` and the state bucket name in
-`backend.hcl`, are kept in files that git ignores.
+may create these resources, Docker, the Session Manager plugin for the AWS CLI, and the GitHub CLI.
+The values that belong to one deployment, the budget alert email and the GitHub repository in
+`terraform.tfvars` and the state bucket name in `backend.hcl`, are kept in files that git ignores.
 
-The following commands copy the settings example of the foundation layer. After the copy, set
-`budget_alert_email` in `terraform.tfvars` to the email that receives the budget alerts.
+The following commands copy the settings example of the foundation layer, and print the numeric ID
+of the GitHub repository's owner and then the numeric ID of the GitHub repository. After the copy,
+set these values in `terraform.tfvars`: `budget_alert_email` to the email that receives the budget
+alerts, `github_repository` to the GitHub repository (owner/name) whose `main` branch publishes the
+API image, and `github_repository_owner_id` and `github_repository_id` to the two printed IDs.
 
 ```bash
 cd infra/aws/foundation
-cp terraform.tfvars.example terraform.tfvars    # copy the settings example
+cp terraform.tfvars.example terraform.tfvars        # copy the settings example
+gh api repos/<owner>/<name> --jq '.owner.id, .id'   # print the owner ID and the repository ID
 ```
 
 The state bucket does not exist before the first apply of the foundation layer, so the first apply

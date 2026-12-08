@@ -112,15 +112,19 @@ API는 헬스 체크 엔드포인트 두 개도 제공합니다. `GET /health/li
   그 인스턴스의 IAM 역할이 있습니다([ADR 0010](docs/adr/0010-runtime-host-and-access.ko.md)).
 
 이 절의 명령에는 Terraform 1.10 이상, 이 리소스들을 만들 수 있는 계정으로 로그인한 AWS CLI, Docker,
-AWS CLI용 Session Manager 플러그인이 필요합니다. AWS 계정마다 다른 값인 예산 알림
-이메일(`terraform.tfvars`)과 상태 버킷 이름(`backend.hcl`)은 git이 무시하는 파일에 둡니다.
+AWS CLI용 Session Manager 플러그인, GitHub CLI가 필요합니다. 배포마다 다른 값인 예산 알림 이메일과
+GitHub 저장소(`terraform.tfvars`), 상태 버킷 이름(`backend.hcl`)은 git이 무시하는 파일에 둡니다.
 
-다음 명령은 기반 층의 설정 예시를 복사합니다. 복사한 뒤 `terraform.tfvars`의 `budget_alert_email`에
-예산 알림을 받을 이메일을 적습니다.
+다음 명령은 기반 층의 설정 예시를 복사하고, GitHub 저장소 소유자의 숫자 ID와 GitHub 저장소의 숫자
+ID를 차례로 출력합니다. 복사한 뒤 `terraform.tfvars`에 다음 값을 적습니다. `budget_alert_email`에는
+예산 알림을 받을 이메일, `github_repository`에는 `main` 브랜치가 API 이미지를 게시할 GitHub
+저장소(owner/name), `github_repository_owner_id`와 `github_repository_id`에는 출력된 두 ID를
+적습니다.
 
 ```bash
 cd infra/aws/foundation
-cp terraform.tfvars.example terraform.tfvars    # 설정 예시 복사
+cp terraform.tfvars.example terraform.tfvars        # 설정 예시 복사
+gh api repos/<owner>/<name> --jq '.owner.id, .id'   # 소유자 ID와 저장소 ID 출력
 ```
 
 상태 버킷은 기반 층을 처음 apply하기 전에는 없으므로, 첫 apply는 상태를 PC에 둡니다. 다음 명령은
