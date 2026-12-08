@@ -8,8 +8,11 @@ on:
 permissions:
   contents: read
 
+# A new commit cancels the run of the previous one on the same branch or pull
+# request. Each main commit has a group of its own, so no main run is cancelled
+# and every main commit gets its image.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,3 +37,71 @@ jobs:
 
       - name: Run all checks
         run: bash scripts/check.sh
+
+  # Pushes the API image of each main commit to ECR (docs/adr/0009). The role
+  # ARN is a secret because it contains the AWS account ID. Job conditions
+  # cannot read secrets, so each step checks the job environment instead and
+  # the job does nothing when the secret is not set (a fork, or the AWS
+  # foundation layer removed).
+  publish-api-image:
+    name: Publish API image (ECR)
+    needs: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_ECR_PUSH_ROLE_ARN: ${{ secrets.AWS_ECR_PUSH_ROLE_ARN }}
+      AWS_REGION: ap-southeast-2
+      ECR_REPOSITORY: learning-early-warning/api
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - name: Note that the role ARN secret is not set
+        if: env.AWS_ECR_PUSH_ROLE_ARN == ''
+        run: echo "::notice::AWS_ECR_PUSH_ROLE_ARN is not set, so no image is pushed."
+
+      - name: Check out
+        if: env.AWS_ECR_PUSH_ROLE_ARN != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Get AWS credentials through GitHub OIDC
+        if: env.AWS_ECR_PUSH_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ env.AWS_ECR_PUSH_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Sign in to ECR
+        id: ecr
+        if: env.AWS_ECR_PUSH_ROLE_ARN != ''
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      # Tags are immutable in ECR, so a rerun for the same commit skips the push.
+      - name: Look up the commit tag in ECR
+        id: lookup
+        if: env.AWS_ECR_PUSH_ROLE_ARN != ''
+        run: |
+          if output="$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$IMAGE_TAG" 2>&1)"; then
+            echo "::notice::Tag $IMAGE_TAG is already in ECR, so the push is skipped."
+            echo "exists=true" >>"$GITHUB_OUTPUT"
+          elif grep --quiet ImageNotFoundException <<<"$output"; then
+            echo "exists=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "$output" >&2
+            exit 1
+          fi
+
+      # This job builds the image again, so it scans the image that it pushes
+      # with the same scan as the check job.
+      - name: Build, scan and push the API image
+        if: env.AWS_ECR_PUSH_ROLE_ARN != '' && steps.lookup.outputs.exists == 'false'
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+        run: |
+          docker build --file services/api/Dockerfile --tag "$IMAGE" .
+          bash scripts/scan-image.sh "$IMAGE"
+          docker push "$IMAGE"
