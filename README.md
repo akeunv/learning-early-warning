@@ -24,42 +24,51 @@ The design decisions are recorded as architecture decision records (ADRs) in `do
 - [ADR 0005: API error responses - RFC 9457 Problem Details](docs/adr/0005-api-error-responses.md)
 - [ADR 0006: API container image - a minimal Debian slim image run without privileges](docs/adr/0006-api-container-image.md)
 - [ADR 0007: API container image scan - Trivy on an exported image before merging](docs/adr/0007-api-image-scan.md)
+- [ADR 0008: Terraform state - an S3 bucket that the foundation layer creates, started from local state](docs/adr/0008-terraform-state-storage.md)
+- [ADR 0009: CI image publishing - a GitHub OIDC role that trusts the main branch only](docs/adr/0009-ci-image-publishing.md)
+- [ADR 0010: Runtime layer - one EC2 instance in the default VPC, reached through Session Manager only](docs/adr/0010-runtime-host-and-access.md)
 
 ## Build and run
 
 The service runs as a docker compose stack, which needs Docker. The stack starts PostgreSQL, applies
 the database migrations with a one-off `migrate` service, and then starts the API. The database
-password comes from `.env` in the repository root, which git ignores; `.env.example` shows the
-setting. To start the stack and fill the database with synthetic data, run the following commands in
-order from the repository root.
+password comes from `.env` in the repository root, which git ignores. To start the stack and fill
+the database with synthetic data, run the following commands in order from the repository root.
+After the first command copies `.env.example` to `.env`, set a password in `POSTGRES_PASSWORD` in
+`.env` before the next command.
 
 ```bash
-cp .env.example .env                                   # create .env, then set POSTGRES_PASSWORD in it
+cp .env.example .env                                   # copy .env.example to .env
 docker compose up --build --detach --wait              # build the API image and start the stack
 docker compose run --rm migrate node dist/cli/seed.js  # add synthetic courses and learners
 ```
 
 The seed command creates 2,000 learners by default (`--learners`) from a random seed (`--seed`, 1
 by default), and the same seed gives the same rows. The command leaves a database that already has
-learners unchanged; `--reset` empties the domain tables first. The stack publishes the API on
-`127.0.0.1:3000` and PostgreSQL on `127.0.0.1:5432`.
+learners unchanged; `--reset` empties the domain tables first.
 
-The following commands check that the stack answers requests. The first returns status 200 when the
-API is connected to PostgreSQL, and the second returns the course runs that the seed command added.
+The following commands check that the stack answers requests. The stack's API takes requests on
+`127.0.0.1:3000`, and its PostgreSQL takes connections on `127.0.0.1:5432`. The first returns status
+200 when the API is connected to PostgreSQL, and the second returns the course runs that the seed
+command added.
 
 ```bash
 curl -i http://127.0.0.1:3000/health/ready  # check the API and its database connection
 curl http://127.0.0.1:3000/course-runs      # list the synthetic course runs
 ```
 
-For development, the API also runs on the host against the PostgreSQL of the stack. The API runs on
-Node.js 26, the version in `.nvmrc`, and the root `package.json` declares the TypeScript parts as
-npm workspaces, so one `npm ci` at the repository root installs the dependencies of every part.
+For development, the API also runs directly on the PC against the PostgreSQL of the stack. The API
+runs on Node.js 26, the version in `.nvmrc`, and the root `package.json` declares the TypeScript
+parts as npm workspaces, so one `npm ci` at the repository root installs the dependencies of every
+part. The API on the PC connects to PostgreSQL with `DATABASE_URL` from `services/api/.env`, so
+after the second command creates that file, replace the password `change-me` in `DATABASE_URL` with
+the value of `POSTGRES_PASSWORD` in the root `.env`. The API on the PC and the API of the stack both
+use port 3000, so stop the stack's API container before you start the API on the PC.
 
 ```bash
 npm ci                                            # install the dependencies from the lock file
-cp services/api/.env.example services/api/.env    # create the API's .env, then set the password in DATABASE_URL
-docker compose stop api                           # free port 3000 for the API on the host
+cp services/api/.env.example services/api/.env    # copy the settings example to services/api/.env
+docker compose stop api                           # stop the stack's API container
 npm run start:dev --workspace services/api        # start the API and restart it when a file changes
 ```
 
@@ -89,12 +98,117 @@ The API also serves two health check endpoints. `GET /health/live` returns statu
 process runs. `GET /health/ready` returns status 200 when PostgreSQL answers a query, and status 503
 when it does not; the docker compose stack uses this endpoint as the API's health check.
 
+## Deployment on AWS
+
+The Terraform code in `infra/aws/` deploys the docker compose stack to AWS, in the Sydney region
+(`ap-southeast-2`). The code has two layers, and each layer keeps its own Terraform state.
+
+- The foundation layer, in `infra/aws/foundation`, is created once and kept. It holds the S3 bucket
+  for the Terraform state of both layers, the ECR repository for the API image, the IAM role that CI
+  uses to push the API image of each `main` commit to ECR, and a monthly cost budget with email
+  alerts ([ADR 0008](docs/adr/0008-terraform-state-storage.md),
+  [ADR 0009](docs/adr/0009-ci-image-publishing.md)).
+- The runtime layer, in `infra/aws/runtime`, is created to try or demonstrate the service and
+  removed when that work is done. It holds one EC2 instance that runs the compose stack, the
+  instance's security group with no inbound rule, and the instance's IAM role
+  ([ADR 0010](docs/adr/0010-runtime-host-and-access.md)).
+
+The commands in this section need Terraform 1.10 or later, the AWS CLI signed in to an account that
+may create these resources, Docker, and the Session Manager plugin for the AWS CLI. The values that
+belong to one AWS account, the budget alert email in `terraform.tfvars` and the state bucket name in
+`backend.hcl`, are kept in files that git ignores.
+
+The following commands copy the settings example of the foundation layer. After the copy, set
+`budget_alert_email` in `terraform.tfvars` to the email that receives the budget alerts.
+
+```bash
+cd infra/aws/foundation
+cp terraform.tfvars.example terraform.tfvars    # copy the settings example
+```
+
+The state bucket does not exist before the first apply of the foundation layer, so the first apply
+keeps the state on the PC. The following commands write an override file that sets the local
+backend, apply the foundation layer, and then remove the override file.
+
+```bash
+printf 'terraform {\n  backend "local" {}\n}\n' >backend_override.tf    # write an override file that sets the local backend
+terraform init
+terraform apply
+rm backend_override.tf                                                  # remove the override file
+```
+
+The following commands move the state into the bucket. After the `cp`, set `bucket` in
+`backend.hcl` to the `state_bucket_name` output of the apply, and then run the `terraform init`.
+
+```bash
+cp backend.hcl.example backend.hcl                          # copy the settings example
+terraform init -backend-config=backend.hcl -migrate-state   # move the state into the bucket
+```
+
+Once the GitHub secret `AWS_ECR_PUSH_ROLE_ARN` holds the ARN of the role that the foundation layer
+created, CI pushes the API image of each `main` commit to ECR, tagged with the full commit SHA.
+
+```bash
+gh secret set AWS_ECR_PUSH_ROLE_ARN --body "$(terraform output -raw ci_ecr_push_role_arn)"
+```
+
+To run a commit that is not on `main` on AWS, build the API image of that commit on the PC and push
+it to ECR under a tag that starts with `local-`. The following commands run from the repository
+root. `docker push --platform linux/amd64` pushes the image for the instance's platform alone.
+
+```bash
+registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.ap-southeast-2.amazonaws.com"
+image="$registry/learning-early-warning/api:local-$(git rev-parse --short HEAD)"
+aws ecr get-login-password --region ap-southeast-2 | docker login --username AWS --password-stdin "$registry"
+docker build --file services/api/Dockerfile --tag "$image" .
+docker push --platform linux/amd64 "$image"
+```
+
+The runtime layer also reads the state bucket name from its own `backend.hcl`, where `bucket` is set
+to the same bucket as for the foundation layer. `terraform apply` takes the tag of the API image to
+run: a full commit SHA that CI pushed, or a `local-` tag. Terraform looks the tag up in ECR while it
+plans and stops when the tag is not there.
+
+```bash
+cd infra/aws/runtime
+cp backend.hcl.example backend.hcl          # copy the settings example
+terraform init -backend-config=backend.hcl
+terraform apply -var image_tag=<tag>        # a full commit SHA, or local-<short SHA>
+```
+
+When the instance first starts, it installs Docker, signs in to ECR, creates a random database
+password and starts the compose stack. In a trial on 2026-12-08, the API's health check on the
+instance passed 98 seconds after `terraform apply` started. The trial used the default instance type
+`c7i-flex.large` in `ap-southeast-2a`, the Amazon Linux 2023 image `ami-0447ae07d2969fb2e`, Docker
+25.0.14 and Docker Compose 5.8.1, and the instance had no image cached.
+
+The instance opens no inbound port, and an engineer reaches it through Session Manager. The output
+`shell_session_command` of the runtime layer is the command that opens a shell on the instance, and
+the output `port_forwarding_command` is the command that forwards `127.0.0.1:3000` on the PC to the
+API on the instance. The port forwarding uses port 3000 on the PC, so first stop any API that uses
+that port on the PC; `docker compose stop api` stops the API container of the local stack. The
+following command prints the port forwarding command. Run the printed command in a second terminal,
+and keep it running.
+
+```bash
+terraform output -raw port_forwarding_command   # print the port forwarding command
+```
+
+While the port forwarding runs, the following commands, in the first terminal, check the API on the
+instance and then remove the runtime layer.
+
+```bash
+curl -i http://127.0.0.1:3000/health/ready  # check the API on the instance and its database
+terraform destroy -var image_tag=<tag>      # remove the runtime layer
+```
+
 ## Tests and CI
 
 `scripts/check.sh` runs every check in a fixed order and stops at the first check that fails. The
 script needs Node.js with `npm ci` done, and a running Docker engine: the integration and
-end-to-end tests start PostgreSQL in a container, and the image build, the image scan, the link
-check and the secret scan run in containers pinned to a version.
+end-to-end tests start PostgreSQL in a container, the image build uses Docker, and the image scan,
+the Terraform checks, the link check and the secret scan run in containers pinned to a version. The
+Terraform validation also needs network access, because it downloads the AWS provider.
 
 ```bash
 bash scripts/check.sh
@@ -110,6 +224,10 @@ The script runs the following checks in this order.
 | Unit, integration and end-to-end tests with line coverage | Vitest, Testcontainers, Supertest | `services/api`, fails below 80% line coverage |
 | Container image build | Docker | `services/api/Dockerfile` |
 | Container image scan | Trivy | The API image; fails on high or critical findings that have a fixed version |
+| Terraform formatting | `terraform fmt` | `infra/` |
+| Terraform validation | `terraform validate` | Each layer in `infra/aws/`, without connecting to its state bucket |
+| Terraform lint | TFLint, with its recommended Terraform rules | `infra/` |
+| Infrastructure configuration scan | Trivy | `infra/`; fails on any finding, except the ones that a comment in the code marks as an exception with its reason |
 | Markdown lint | markdownlint-cli2 | Markdown files in the repository |
 | Internal link check | lychee, offline | Links between files in the repository, including links to headings |
 | Secret scan | gitleaks | The files that git can commit, and the git history |
@@ -133,11 +251,31 @@ request is opened or gets new commits, and on every push to the `main` branch. I
 full git history for the secret scan, sets up Node.js from `.nvmrc`, runs `npm ci` and then runs
 `bash scripts/check.sh`. A PC and CI therefore run the same checks in the same order.
 
+On a push to `main`, a second job, the publishing job, runs after the checks pass. The publishing
+job builds the API image, runs the same image scan on it, and pushes it to ECR tagged with the full
+commit SHA ([ADR 0009](docs/adr/0009-ci-image-publishing.md)). When the GitHub secret
+`AWS_ECR_PUSH_ROLE_ARN` is not set, as in a fork of this repository, the publishing job pushes
+nothing.
+
 ## Measurements
 
 ## Operations
 
 ## Acknowledgements
+
+This project is built on open-source software. Thanks to the people who make and maintain these
+projects:
+
+- The service: Node.js, NestJS with Express, Drizzle ORM, node-postgres, class-validator,
+  class-transformer, RxJS and PostgreSQL.
+- Tests and checks: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,
+  Prettier, markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee and TFLint.
+- Containers and deployment: Docker Compose, Terraform, the Terraform AWS provider, and the GitHub
+  Actions `aws-actions/configure-aws-credentials` and `aws-actions/amazon-ecr-login`.
+
+Terraform is a trademark of HashiCorp. Amazon Web Services and AWS are trademarks of Amazon.com,
+Inc. or its affiliates. Other names are trademarks of their respective owners. This project is not
+affiliated with, sponsored by or endorsed by any company or project named in this README.
 
 ## License
 
