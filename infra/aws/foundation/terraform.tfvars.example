@@ -1,2 +1,9 @@
 # Copy to terraform.tfvars (git ignores it) and fill in.
 budget_alert_email = "alerts@example.com"
+
+# The GitHub repository whose main branch may push the API image, and its
+# owner's and its own numeric IDs, printed in that order by:
+#   gh api repos/<owner>/<name> --jq '.owner.id, .id'
+github_repository          = "<owner>/<name>"
+github_repository_owner_id = 0
+github_repository_id       = 0

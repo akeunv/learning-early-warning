@@ -2,6 +2,14 @@
 # image to ECR. Only runs for the main branch of this repository can assume it
 # (docs/adr/0009).
 
+locals {
+  github_owner = split("/", var.github_repository)[0]
+  github_name  = split("/", var.github_repository)[1]
+  # Subject of tokens for runs on main, in GitHub's immutable subject format:
+  # repo:<owner>@<owner ID>/<name>@<repository ID>:ref:refs/heads/main
+  github_main_subject = "repo:${local.github_owner}@${var.github_repository_owner_id}/${local.github_name}@${var.github_repository_id}:ref:refs/heads/main"
+}
+
 resource "aws_iam_openid_connect_provider" "github_actions" {
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
@@ -26,7 +34,7 @@ data "aws_iam_policy_document" "ci_ecr_push_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repository}:ref:refs/heads/main"]
+      values   = [local.github_main_subject]
     }
   }
 }

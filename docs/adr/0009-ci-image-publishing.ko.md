@@ -37,17 +37,18 @@ AWS가 요청한 쪽을 확인하는 데 쓰는 키나 토큰, 곧 AWS 자격 �
 GitHub는 잡을 실행할 때마다 그 실행을 설명하는 OIDC 토큰을 발급하고, 토큰에는 클레임(claim)이라는
 항목이 들어 있습니다. 역할의 신뢰 정책은 그 가운데 두 클레임을 확인합니다. 대상(`aud`)은 토큰을 받아
 쓸 곳으로, AWS의 임시 자격 증명 서비스를 뜻하는 `sts.amazonaws.com`이어야 합니다. 주체(`sub`)는
-토큰을 받은 GitHub 저장소와 브랜치로, `repo:akeunv/learning-early-warning:ref:refs/heads/main`이어야
-합니다. 다른 브랜치, pull request, 다른 GitHub 저장소의 실행은 주체가 다른 토큰을 받으므로, AWS는 그
-토큰에 역할의 자격 증명을 내주지 않습니다. 역할의 권한 정책은 ECR 로그인, 기존 태그 조회, 이미지
-올리기에 필요한 동작만 허용하고, 조회와 올리기는 ECR 저장소로 제한합니다.
+토큰을 받은 GitHub 저장소와 브랜치로,
+`repo:<owner>@<owner ID>/<name>@<repository ID>:ref:refs/heads/main` 형식이어야 합니다. 다른 브랜치,
+pull request, 다른 GitHub 저장소의 실행은 주체가 다른 토큰을 받으므로, AWS는 그 토큰에 역할의 자격
+증명을 내주지 않습니다.
 
-GitHub에 OIDC 토큰을 요청할 수 있는 잡(`id-token: write`)은 게시 잡뿐이고, 검사 잡은 GitHub 저장소
-내용을 읽는 권한만 가집니다. 역할의 ARN(Amazon Resource Name, AWS 리소스를 가리키는 전체 이름)에는
-AWS 계정 ID가 들어 있습니다. 그래서 워크플로는 ARN을 코드에 쓰지 않고 GitHub 시크릿
-`AWS_ECR_PUSH_ROLE_ARN`에서 읽습니다. GitHub 저장소를 공개하면 GitHub에 로그인한 누구나 Actions
-로그를 읽을 수 있으므로, 자격 증명을 받는 단계는 `mask-aws-account-id`를 켜 로그의 계정 ID를
-가립니다.
+역할의 권한 정책은 ECR 로그인, 기존 태그 조회, 이미지 올리기에 필요한 동작만 허용하고, 조회와
+올리기는 ECR 저장소로 제한합니다. GitHub에 OIDC 토큰을 요청할 수 있는 잡(`id-token: write`)은 게시
+잡뿐이고, 검사 잡은 GitHub 저장소 내용을 읽는 권한만 가집니다. 역할의 ARN(Amazon Resource Name, AWS
+리소스를 가리키는 전체 이름)에는 AWS 계정 ID가 들어 있습니다. 그래서 워크플로는 ARN을 코드에 쓰지
+않고 GitHub 시크릿 `AWS_ECR_PUSH_ROLE_ARN`에서 읽습니다. GitHub 저장소를 공개하면 GitHub에 로그인한
+누구나 Actions 로그를 읽을 수 있으므로, 자격 증명을 받는 단계는 `mask-aws-account-id`를 켜 로그의
+계정 ID를 가립니다.
 
 게시 잡은 자기 가상 머신에서 API 이미지를 다시 빌드하므로, 게시 잡이 올리는 이미지는 검사 잡이
 스캔한 이미지가 아닙니다. 그래서 게시 잡은 자기가 빌드한 이미지에 검사 잡과 같은 이미지
@@ -67,8 +68,9 @@ AWS 계정 ID가 들어 있습니다. 그래서 워크플로는 ARN을 코드에
 - `main`이 아닌 브랜치는 이미지를 게시할 수 없습니다. 병합 전에 AWS에서 실행 층을 시험하려면,
   개발자가 자기 PC에서 자기 AWS 자격 증명으로 올린 이미지를 씁니다. 이 이미지의 태그는 `local-`로
   시작합니다.
-- GitHub 저장소의 이름을 바꾸거나 소유자를 옮기면 토큰의 주체가 바뀌므로, 신뢰 정책도 함께 바꿔야
-  합니다.
+- GitHub 저장소의 이름을 바꾸거나, 소유자를 옮기거나, 지우고 다시 만들면 토큰의 주체가 바뀌므로,
+  신뢰 정책도 함께 바꿔야 합니다. 이 GitHub 저장소를 지운 뒤 누군가 같은 이름으로 만든 GitHub
+  저장소는 ID가 달라 역할을 쓸 수 없습니다.
 - 최근 10개보다 오래된 이미지는 지워지므로, 오래된 커밋을 AWS에서 실행하려면 그 커밋을 다시 빌드해
   올려야 합니다.
 - 게시 잡은 GitHub 시크릿 `AWS_ECR_PUSH_ROLE_ARN`이 있을 때만 이미지를 빌드하고 올립니다. 기반 층을
