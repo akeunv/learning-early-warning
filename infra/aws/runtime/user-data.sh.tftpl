@@ -1,0 +1,47 @@
+#!/bin/bash
+# User data of the runtime instance (docs/adr/0010). Terraform renders this
+# template; cloud-init runs the result once, as root, at the first boot.
+# Its output is in /var/log/cloud-init-output.log on the instance.
+set -euo pipefail
+
+echo "user-data: start $(date --iso-8601=seconds)"
+
+# Docker from the Amazon Linux repositories. The Docker Compose plugin comes
+# from its GitHub release and must match the pinned SHA-256 checksum.
+dnf install --assumeyes docker
+systemctl enable --now docker
+curl --fail --silent --show-error --location --output /tmp/docker-compose \
+  "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-x86_64"
+echo "${compose_sha256}  /tmp/docker-compose" | sha256sum --check --strict
+install -D --mode 0755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+rm /tmp/docker-compose
+
+# The instance role allows pulling from the API's ECR repository.
+aws ecr get-login-password --region ${region} \
+  | docker login --username AWS --password-stdin ${ecr_registry}
+
+# A new random PostgreSQL password for each instance, readable by root only.
+install --directory --mode 0700 /opt/app
+(umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)" >/opt/app/.env)
+
+cat >/opt/app/compose.yml <<'COMPOSE'
+${compose_file}
+COMPOSE
+
+cd /opt/app
+# up returns once migrate has finished and api has started; then wait for the
+# api health check, which calls /health/ready.
+docker compose up --detach
+# The images are pulled, so remove the ECR token from /root/.docker/config.json.
+# Restarted containers reuse the local images and need no sign-in.
+docker logout ${ecr_registry}
+for _ in $(seq 1 60); do
+  if [ "$(docker compose ps api --format '{{.Health}}')" = healthy ]; then
+    echo "user-data: api healthy $(date --iso-8601=seconds)"
+    exit 0
+  fi
+  sleep 5
+done
+echo "user-data: api not healthy after 300 s" >&2
+docker compose ps --all >&2
+exit 1

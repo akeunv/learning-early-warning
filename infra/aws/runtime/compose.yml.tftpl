@@ -1,0 +1,66 @@
+# Compose stack of the runtime instance. Terraform renders this template and
+# user data writes it to /opt/app/compose.yml (docs/adr/0010).
+#
+# Same services and runtime limits as docker-compose.yml at the repository
+# root, with three differences: the API image comes from ECR, PostgreSQL
+# publishes no port (psql runs inside its container through docker compose exec),
+# and PostgreSQL also restarts with the Docker engine after a reboot.
+
+name: learning-early-warning
+
+x-api-runtime: &api-runtime
+  image: ${api_image}
+  environment:
+    DATABASE_URL: postgres://app:$${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/learning_early_warning
+  read_only: true
+  tmpfs:
+    - /tmp
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  postgres:
+    # Keep in step with the postgres image in docker-compose.yml.
+    image: postgres:18.7-trixie
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: $${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: learning_early_warning
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD, pg_isready, -U, app, -d, learning_early_warning]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *api-runtime
+    command: [node, dist/cli/migrate.js]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *api-runtime
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:3000:3000
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  postgres-data:

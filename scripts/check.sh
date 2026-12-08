@@ -5,7 +5,8 @@
 # Parameters: none. Run from any directory; the script moves to the repository root.
 # Requires:   Node.js (version in .nvmrc) with `npm ci` done; a running Docker engine
 #             (integration and e2e tests start PostgreSQL through Testcontainers, and the
-#             image build, Trivy, lychee and gitleaks run in containers); and git history
+#             image build, Terraform, TFLint, Trivy, lychee and gitleaks run in containers);
+#             network access for the Terraform providers; and git history
 #             (gitleaks scans all commits; CI checks out with full depth).
 # Example:    bash scripts/check.sh
 #
@@ -13,14 +14,11 @@
 
 set -euo pipefail
 
-# Pinned tool images keep local and CI results the same.
-readonly GITLEAKS_IMAGE="ghcr.io/gitleaks/gitleaks:v8.30.1"
-readonly LYCHEE_IMAGE="lycheeverse/lychee:0.24.2"
-readonly TRIVY_IMAGE="aquasec/trivy:0.77.0"
 readonly API_IMAGE="learning-early-warning/api:check"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
+source scripts/tool-images.sh
 
 # Git Bash on Windows rewrites arguments that look like paths (such as /repo);
 # this keeps the Docker mount and working directory arguments as written.
@@ -49,19 +47,34 @@ npm run test:cov --workspace services/api
 step "Container image build: services/api"
 docker build --file services/api/Dockerfile --tag "$API_IMAGE" .
 
-# Trivy reads the image from a tar file, so its container needs no access to
-# the Docker socket. It fails on HIGH and CRITICAL findings that have a fix.
 step "Container image scan (trivy): services/api"
-scan_dir="$(mktemp -d)"
-trap 'rm -rf "$scan_dir"' EXIT
-scan_mount="$scan_dir"
-if command -v cygpath >/dev/null 2>&1; then
-  scan_mount="$(cygpath -w "$scan_dir")"
-fi
-docker save --output "$scan_mount/api-image.tar" "$API_IMAGE"
-docker run --rm -v "$scan_mount:/scan:ro" -v trivy-cache:/root/.cache "$TRIVY_IMAGE" \
-  image --input /scan/api-image.tar --severity HIGH,CRITICAL --ignore-unfixed \
-  --exit-code 1 --no-progress --table-mode detailed
+bash scripts/scan-image.sh "$API_IMAGE"
+
+step "Terraform format (terraform fmt -check): infra"
+docker run --rm -v "$docker_mount:/repo:ro" -w /repo "$TERRAFORM_IMAGE" \
+  fmt -check -recursive -diff infra
+
+# Each layer is initialized without its backend, so no AWS credentials are
+# needed. TF_DATA_DIR keeps the provider install inside the container instead of
+# the .terraform directory that a local terraform run uses, and the lock file
+# must already list the provider versions (-lockfile=readonly).
+for layer_dir in infra/aws/*/; do
+  layer_dir="${layer_dir%/}"
+  step "Terraform validate: $layer_dir"
+  docker run --rm -v "$docker_mount:/repo:ro" -w "/repo/$layer_dir" \
+    -v terraform-plugin-cache:/plugin-cache \
+    -e TF_DATA_DIR=/tmp/terraform-data -e TF_PLUGIN_CACHE_DIR=/plugin-cache \
+    -e TF_IN_AUTOMATION=1 --entrypoint sh "$TERRAFORM_IMAGE" -c \
+    'terraform init -backend=false -input=false -lockfile=readonly >/dev/null && terraform validate -no-color'
+done
+
+step "Terraform lint (tflint): infra"
+docker run --rm -v "$docker_mount:/repo:ro" -w /repo "$TFLINT_IMAGE" \
+  --recursive --config /repo/.tflint.hcl --chdir infra
+
+step "Infrastructure configuration scan (trivy config): infra"
+docker run --rm -v "$docker_mount:/repo:ro" -v trivy-cache:/root/.cache "$TRIVY_IMAGE" \
+  config --exit-code 1 /repo/infra
 
 step "Markdown lint (markdownlint-cli2)"
 npx markdownlint-cli2

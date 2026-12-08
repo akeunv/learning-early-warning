@@ -9,6 +9,16 @@ coverage/
 .env.*
 !.env.example
 
+# Terraform: provider caches, local state and per-account values (commit only *.example files)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+*.auto.tfvars
+backend.hcl
+*_override.tf
+
 # Logs and editor files
 *.log
 .DS_Store
