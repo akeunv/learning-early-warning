@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:learning-early-warning:contract:learning-event:v1",
+  "title": "Learning event, version 1",
+  "description": "One learning event as a client sends it to POST /learning-events. The API checks each event against this schema before it queues the event, and the worker checks it again before it stores the event. A material_viewed event is one click on a learning material, which the nightly aggregation counts per learner, material and UTC day.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId",
+    "eventType",
+    "learnerId",
+    "materialId",
+    "occurredAt",
+    "schemaVersion"
+  ],
+  "properties": {
+    "eventId": {
+      "description": "Chosen by the client and unique per event. A second event with the same ID is the same event and is stored once.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "description": "What the learner did.",
+      "type": "string",
+      "enum": ["material_viewed"]
+    },
+    "learnerId": {
+      "description": "ID of the learner (the learner table).",
+      "type": "string",
+      "format": "uuid"
+    },
+    "materialId": {
+      "description": "ID of the learning material (the material table).",
+      "type": "string",
+      "format": "uuid"
+    },
+    "occurredAt": {
+      "description": "When the event happened on the client, as an RFC 3339 date and time with a time zone offset.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "schemaVersion": {
+      "description": "Version of this contract.",
+      "const": 1
+    }
+  }
+}
