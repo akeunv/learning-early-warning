@@ -3,8 +3,9 @@
 [English](README.md) | 한국어
 
 Learning Early Warning은 온라인 강좌의 튜터가 도움이 필요할 수 있는 학습자를 일찍 알아차리도록 돕는
-백엔드 서비스입니다. 이 서비스는 개발 중입니다. 지금 단계의 API는 학습자용 엔드포인트와 헬스 체크를
-제공하고, 아래의 각 절은 그 절이 다루는 부분을 만들 때 씁니다.
+백엔드 서비스입니다. 이 서비스는 개발 중입니다. 지금 단계의 API는 학습자용 엔드포인트와 헬스
+체크를 제공하고 학습 이벤트를 받으며, 작업자가 그 이벤트를 저장하고 밤마다 집계합니다. 아래의 각
+절은 그 절이 다루는 부분을 만들 때 씁니다.
 
 교육과 포트폴리오 목적의 개인 프로젝트이며, 서비스 안의 학습자와 활동은 합성 데이터입니다.
 
@@ -26,15 +27,22 @@ Learning Early Warning은 온라인 강좌의 튜터가 도움이 필요할 수 
 - [ADR 0008: Terraform 상태 - 기반 층이 만드는 S3 버킷, 로컬 상태에서 시작](docs/adr/0008-terraform-state-storage.ko.md)
 - [ADR 0009: CI 이미지 게시 - `main` 브랜치만 신뢰하는 GitHub OIDC 역할](docs/adr/0009-ci-image-publishing.ko.md)
 - [ADR 0010: 실행 층 - 기본 VPC의 EC2 인스턴스 한 대, Session Manager로만 접속](docs/adr/0010-runtime-host-and-access.ko.md)
+- [ADR 0011: 학습 이벤트 적재 - API와 MongoDB 사이의 BullMQ 큐](docs/adr/0011-learning-event-queue.ko.md)
+- [ADR 0012: 학습 이벤트 적재 - 클라이언트의 이벤트 ID로 멱등 처리](docs/adr/0012-learning-event-idempotency.ko.md)
+- [ADR 0013: 학습 이벤트 적재 - 간격을 늘리며 다섯 번 시도한 뒤 실패 집합으로](docs/adr/0013-learning-event-retries.ko.md)
+- [ADR 0014: 학습 이벤트 계약 - Ajv로 검사하는 JSON Schema 파일](docs/adr/0014-learning-event-contract.ko.md)
+- [ADR 0015: 야간 집계 - UTC 하루를 다시 계산해 트랜잭션 하나로 바꿈](docs/adr/0015-nightly-aggregation.ko.md)
+- [ADR 0016: 작업자 프로세스 - API 이미지를 별도 프로세스로 실행](docs/adr/0016-worker-process.ko.md)
 
 ## 빌드와 실행
 
-이 서비스는 docker compose 스택으로 실행되며, 실행하려면 Docker가 필요합니다. 스택은 PostgreSQL을
-시작하고, 한 번 실행하고 끝나는 `migrate` 서비스로 데이터베이스 마이그레이션을 적용한 뒤 API를
-시작합니다. 데이터베이스 비밀번호는 저장소 루트의 `.env`에서 읽고, git은 이 파일을 무시합니다.
-스택을 시작하고 데이터베이스에 합성 데이터를 넣으려면 저장소 루트에서 다음 명령을 차례로 실행합니다.
-첫 명령이 `.env.example`을 `.env`로 복사하면, 다음 명령을 실행하기 전에 `.env`의
-`POSTGRES_PASSWORD`에 비밀번호를 적습니다.
+이 서비스는 docker compose 스택으로 실행되며, 실행하려면 Docker가 필요합니다. 스택은
+PostgreSQL, Redis, MongoDB를 시작하고, 한 번 실행하고 끝나는 `migrate` 서비스로 데이터베이스
+마이그레이션을 적용한 뒤 API와 작업자를 시작합니다. PostgreSQL, Redis, MongoDB의 비밀번호는 저장소
+루트의 `.env`에서 읽고, git은 이 파일을 무시합니다. 스택을 시작하고 데이터베이스에 합성
+데이터를 넣으려면 저장소 루트에서 다음 명령을 차례로 실행합니다. 첫 명령이 `.env.example`을 `.env`로
+복사하면, 다음 명령을 실행하기 전에 `.env`의
+`POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `MONGODB_PASSWORD`에 비밀번호를 적습니다.
 
 ```bash
 cp .env.example .env                                   # .env.example을 .env로 복사
@@ -43,26 +51,27 @@ docker compose run --rm migrate node dist/cli/seed.js  # 합성 강좌와 학습
 ```
 
 시드 명령은 기본값으로 학습자 2,000명(`--learners`)을 난수 시드(`--seed`, 기본값 1)에서 만들고, 같은
-시드는 같은 행을 만듭니다. 학습자가 이미 있는 데이터베이스는 바꾸지 않으며, `--reset`을 주면 도메인
-테이블을 먼저 비웁니다.
+시드는 같은 행을 만듭니다. 학습자가 이미 있는 데이터베이스는 바꾸지 않으며, `--reset`을 주면
+도메인 테이블과 야간 집계의 테이블 `daily_activity`, `aggregation_run`을 먼저 비웁니다.
 
-다음 명령으로 스택이 요청에 답하는지 확인합니다. 스택의 API는 `127.0.0.1:3000`에서 요청을 받고,
-PostgreSQL은 `127.0.0.1:5432`에서 연결을 받습니다. 첫 명령은 API가 PostgreSQL에 연결되어 있으면 상태
-200을 돌려주고, 두 번째 명령은 강좌의 개설(course run) 목록을 돌려줍니다. 이 목록에는 시드 명령이
-만든 합성 개설이 들어 있습니다.
+다음 명령으로 스택이 요청에 답하는지 확인합니다. 스택의 API는 `127.0.0.1:3000`에서 요청을
+받습니다. PostgreSQL, Redis, MongoDB는 `127.0.0.1`의 5432, 6379, 27017번 포트에서 연결을 받습니다.
+첫 명령은 API가 PostgreSQL과 Redis에 연결되어 있으면 상태 200을 돌려주고, 두 번째 명령은
+강좌의 개설(course run) 목록을 돌려줍니다. 이 목록에는 시드 명령이 만든 합성 개설이 들어 있습니다.
 
 ```bash
-curl -i http://127.0.0.1:3000/health/ready  # API와 데이터베이스 연결 확인
+curl -i http://127.0.0.1:3000/health/ready  # API와 PostgreSQL, Redis 연결 확인
 curl http://127.0.0.1:3000/course-runs      # 합성 개설 목록 보기
 ```
 
 개발할 때는 API를 PC에서 직접 실행하고 스택의 PostgreSQL에 연결할 수도 있습니다. API는 `.nvmrc`에
 적힌 버전인 Node.js 26에서 실행됩니다. 루트 `package.json`이 TypeScript 부분을 npm workspaces로
-묶으므로, 저장소 루트에서 `npm ci`를 한 번 실행하면 모든 부분의 의존성이 설치됩니다. PC에서 실행하는
-API는 `services/api/.env`의 `DATABASE_URL`로 PostgreSQL에 연결하므로, 두 번째 명령으로 이 파일을
-만든 뒤 `DATABASE_URL`의 비밀번호 `change-me`를 루트 `.env`의 `POSTGRES_PASSWORD`와 같은 값으로
-바꿉니다. PC의 API와 스택의 API는 같은 3000번 포트를 쓰므로, PC에서 API를 시작하기 전에 스택의 API
-컨테이너를 멈춥니다.
+묶으므로, 저장소 루트에서 `npm ci`를 한 번 실행하면 모든 부분의 의존성이 설치됩니다. PC에서
+실행하는 API는 `services/api/.env`의 `DATABASE_URL`로 PostgreSQL에, `REDIS_URL`로 Redis에
+연결하므로, 두 번째 명령으로 이 파일을 만든 뒤 `DATABASE_URL`과 `REDIS_URL`의 비밀번호
+`change-me`를 루트 `.env`의 `POSTGRES_PASSWORD`, `REDIS_PASSWORD`와 같은 값으로 바꿉니다. PC의
+API와 스택의 API는 같은 3000번 포트를 쓰므로, PC에서 API를 시작하기 전에 스택의 API 컨테이너를
+멈춥니다.
 
 ```bash
 npm ci                                            # 잠금 파일대로 의존성 설치
@@ -79,6 +88,16 @@ API는 환경 변수와, API가 시작하는 폴더의 `.env` 파일에서 설�
 | --- | --- | --- |
 | `PORT` | `3000` | API가 요청을 받는 포트. 1부터 65535까지의 정수 |
 | `DATABASE_URL` | 없음, 필수 | `postgres://` 또는 `postgresql://` 연결 URL |
+| `REDIS_URL` | 없음, 필수 | `redis://` 또는 `rediss://` 연결 URL |
+
+작업자도 같은 방식으로, 곧 환경 변수와 작업자가 시작하는 폴더의 `.env` 파일에서 설정을 읽고, 시작할
+때 설정을 검사합니다. 작업자는 요청을 받는 포트가 없으므로 `PORT` 설정이 없습니다.
+
+| 설정 | 기본값 | 값 |
+| --- | --- | --- |
+| `DATABASE_URL` | 없음, 필수 | `postgres://` 또는 `postgresql://` 연결 URL |
+| `REDIS_URL` | 없음, 필수 | `redis://` 또는 `rediss://` 연결 URL |
+| `MONGODB_URL` | 없음, 필수 | `mongodb://` 또는 `mongodb+srv://` 연결 URL |
 
 학습자 API는 경로로 학습자를 지정합니다. 요청 본문은 JSON이고, 모든 에러는
 `application/problem+json`으로
@@ -93,9 +112,38 @@ API는 환경 변수와, API가 시작하는 폴더의 `.env` 파일에서 설�
 | `POST /learners/{learnerId}/submissions` | 학습자의 과제 `assessmentId` 제출을 기록 |
 | `GET /learners/{learnerId}/course-runs/{courseRunId}/progress` | 과제마다 마감 시각과 제출 기록, 다음 마감 과제 |
 
+클라이언트는 학습 이벤트를 `POST /learning-events`에 `{ "events": [...] }` 모양으로 보내며, 요청
+하나에 이벤트를 1개부터 100개까지 담습니다. 이벤트마다 JSON Schema
+`contracts/learning-event/v1.schema.json`을 따르고, `contracts/learning-event/examples/`에 맞는
+예시와 틀린 예시 이벤트가 있습니다. 모든 이벤트가 검사를 통과하면 API는 이벤트마다 작업 하나를
+Redis의 BullMQ 큐에 넣고, 이벤트 수를 담아 `202 Accepted`로 답합니다. 검사를 통과하지 못한 이벤트가
+있으면 API는 `events.1.occurredAt`처럼 검사를 통과하지 못한 필드를 담아 `400 Bad Request`로 답하고,
+그 요청의 이벤트는 하나도 큐에 넣지 않습니다. Redis가 답하지 않으면 API는
+`503 Service Unavailable`로 답하고, 클라이언트는 요청 전체를 다시 보냅니다. 이벤트 ID가 있으므로
+같은 이벤트가 두 번 저장되지 않습니다([ADR 0011](docs/adr/0011-learning-event-queue.ko.md),
+[ADR 0012](docs/adr/0012-learning-event-idempotency.ko.md),
+[ADR 0014](docs/adr/0014-learning-event-contract.ko.md)).
+
+작업자는 API 이미지로 실행하는 별도 프로세스입니다([ADR 0016](docs/adr/0016-worker-process.ko.md)).
+작업자는 큐에서 작업을 꺼내 이벤트마다 MongoDB에 저장하며, 이벤트 ID를 문서 ID로 씁니다. MongoDB가
+실패하면 작업자는 그 이벤트를 다시 시도합니다. 시도는 최대 다섯 번이고 시도 사이의 간격은 매번 두
+배로 늘며, 모든 시도가 실패한 이벤트는 큐의 실패 집합에
+남습니다([ADR 0013](docs/adr/0013-learning-event-retries.ko.md)). 작업자는 매일 밤 02:00 UTC에
+전날(UTC 기준) 하루의 이벤트를 학습자와 자료별로 세어, PostgreSQL 테이블 `daily_activity`에서 그날의
+행을 바꿉니다. 이때 PostgreSQL에 없는 학습자나 자료의 이벤트는 건너뛰고, 실행마다 그 수를
+`aggregation_run`에 한 행으로 남깁니다([ADR 0015](docs/adr/0015-nightly-aggregation.ko.md)). 스택의
+작업자 컨테이너에서 실행하는 다음 명령은 실패한 이벤트를 큐로 되돌리고, UTC 하루를 다시
+집계합니다.
+
+```bash
+docker compose exec worker node dist/cli/retry-failed-events.js          # 실패한 이벤트를 큐로 되돌리기
+docker compose exec worker node dist/cli/aggregate.js --date 2026-03-01  # UTC 2026-03-01 하루를 다시 집계
+```
+
 API는 헬스 체크 엔드포인트 두 개도 제공합니다. `GET /health/live`는 프로세스가 실행 중이면 상태
-200을 돌려줍니다. `GET /health/ready`는 PostgreSQL이 쿼리에 답하면 상태 200을, 답하지 않으면 상태
-503을 돌려주며, docker compose 스택은 이 엔드포인트를 API의 헬스 체크로 씁니다.
+200을 돌려줍니다. `GET /health/ready`는 PostgreSQL이 쿼리에 답하고 Redis가 명령에 답하면 상태
+200을, 둘 중 하나라도 답하지 않으면 상태 503을 돌려주며, docker compose 스택은 이 엔드포인트를
+API의 헬스 체크로 씁니다.
 
 ## AWS 배포
 
@@ -176,11 +224,12 @@ terraform init -backend-config=backend.hcl
 terraform apply -var image_tag=<tag>        # 커밋 SHA 전체, 또는 local-<짧은 SHA>
 ```
 
-인스턴스는 처음 시작할 때 Docker를 설치하고, ECR에 로그인하고, 무작위 데이터베이스 비밀번호를 만든
-뒤 compose 스택을 시작합니다. 2026-12-08의 시험에서는 `terraform apply`를 시작하고 98초 뒤에
-인스턴스에서 API의 헬스 체크가 통과했습니다. 이 시험의 조건은 `ap-southeast-2a`의 기본 인스턴스 유형
-`c7i-flex.large`, Amazon Linux 2023 이미지 `ami-0447ae07d2969fb2e`, Docker 25.0.14, Docker Compose
-5.8.1이고, 인스턴스에는 캐시된 이미지가 없었습니다.
+인스턴스는 처음 시작할 때 Docker를 설치하고, ECR에 로그인하고, PostgreSQL, Redis, MongoDB의
+무작위 비밀번호를 만든 뒤 compose 스택을 시작합니다. 2026-12-08의 시험에서는
+`terraform apply`를 시작하고 98초 뒤에 인스턴스에서 API의 헬스 체크가 통과했습니다. 이 시험의 조건은
+`ap-southeast-2a`의 기본 인스턴스 유형 `c7i-flex.large`, Amazon Linux 2023 이미지
+`ami-0447ae07d2969fb2e`, Docker 25.0.14, Docker Compose 5.8.1이고, 인스턴스에는 캐시된 이미지가
+없었습니다.
 
 인스턴스는 들어오는 포트를 열지 않으며, 엔지니어는 Session Manager로 인스턴스에 접속합니다. 실행
 층의 출력 `shell_session_command`는 인스턴스에 셸을 여는 명령이고, 출력 `port_forwarding_command`는
@@ -197,17 +246,17 @@ terraform output -raw port_forwarding_command   # 포트 포워딩 명령 출력
 지웁니다.
 
 ```bash
-curl -i http://127.0.0.1:3000/health/ready  # 인스턴스의 API와 데이터베이스 연결 확인
+curl -i http://127.0.0.1:3000/health/ready  # 인스턴스의 API와 그 연결 확인
 terraform destroy -var image_tag=<tag>      # 실행 층 지우기
 ```
 
 ## 테스트와 CI
 
 `scripts/check.sh`는 모든 검사를 정해진 순서로 실행하고, 실패한 검사가 나오면 그 자리에서 멈춥니다.
-이 스크립트를 실행하려면 `npm ci`를 마친 Node.js와 실행 중인 Docker 엔진이 필요합니다. 통합 테스트와
-E2E 테스트가 PostgreSQL을 컨테이너로 띄우고, 이미지 빌드가 Docker를 쓰며, 이미지 스캔, Terraform
-검사, 링크 검사, 비밀 스캔이 버전을 고정한 컨테이너에서 실행되기 때문입니다. Terraform 검증은 AWS
-provider를 내려받으므로 네트워크 연결도 필요합니다.
+이 스크립트를 실행하려면 `npm ci`를 마친 Node.js와 실행 중인 Docker 엔진이 필요합니다. 통합
+테스트와 E2E 테스트가 PostgreSQL, Redis, MongoDB를 컨테이너로 띄우고, 이미지 빌드가 Docker를
+쓰며, 이미지 스캔, Terraform 검사, 링크 검사, 비밀 스캔이 버전을 고정한 컨테이너에서 실행되기
+때문입니다. Terraform 검증은 AWS provider를 내려받으므로 네트워크 연결도 필요합니다.
 
 ```bash
 bash scripts/check.sh
@@ -233,11 +282,13 @@ bash scripts/check.sh
 
 세 종류의 테스트는 모두 `services/api`에 있습니다. 단위 테스트는 테스트하는 코드 바로 옆의
 `src/**/*.spec.ts`에 있고 데이터베이스가 필요 없습니다. 통합 테스트는 `test/*.integration-spec.ts`에
-있으며, PostgreSQL에서 마이그레이션, 데이터베이스 제약, 시드 명령을 검사합니다. E2E 테스트는
-`test/*.e2e-spec.ts`에 있으며, Supertest로 API 전체에 HTTP 요청을 보냅니다. 통합 테스트와 E2E
-테스트에서는 Testcontainers가 테스트 종류마다 PostgreSQL 컨테이너를 하나 띄우고, 테스트 파일마다
-데이터베이스를 따로 만듭니다. 라인 커버리지는 세 종류를 함께 셉니다. 다음 명령은 커버리지 검사 없이
-한 종류의 테스트만 실행합니다.
+있으며, PostgreSQL에서 마이그레이션, 데이터베이스 제약, 시드 명령을 검사하고, PostgreSQL, Redis,
+MongoDB에서 작업자와 야간 집계를 검사합니다. E2E 테스트는 `test/*.e2e-spec.ts`에 있으며,
+Supertest로 API 전체에 HTTP 요청을 보냅니다. 통합 테스트와 E2E 테스트에서는 Testcontainers가
+테스트 종류마다 PostgreSQL, Redis, MongoDB 컨테이너를 하나씩 띄우고, 테스트 파일마다 데이터베이스와
+큐를 따로 씁니다. 커버리지 검사는 세 종류의 테스트를 한 번에 실행합니다. 그래서 어떤
+줄이든 세 종류 가운데 하나의 테스트에서라도 실행되면, 그 줄은 테스트가 실행한 줄로 셉니다.
+다음 명령은 커버리지 검사 없이 한 종류의 테스트만 실행합니다.
 
 ```bash
 npm run test:unit --workspace services/api         # 단위 테스트
@@ -264,16 +315,20 @@ git 기록 전체를 받아 오고, `.nvmrc`대로 Node.js를 설치하고, `npm
 이 프로젝트는 오픈 소스 소프트웨어 위에 만들어졌습니다. 다음 프로젝트를 만들고 관리하는 분들께
 감사드립니다.
 
-- 서비스: Node.js, NestJS와 Express, Drizzle ORM, node-postgres, class-validator,
-  class-transformer, RxJS, PostgreSQL.
+- 서비스: Node.js, NestJS와 Express, Drizzle ORM, node-postgres, class-validator, class-transformer,
+  RxJS, BullMQ, ioredis, MongoDB Node.js Driver, Ajv, ajv-formats, PostgreSQL,
+  Redis® Open Source 8.12, MongoDB® Community Server 9.0 (두 서버는 공식 컨테이너 이미지를 고치지
+  않고 씀).
 - 테스트와 검사: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint, Prettier,
   markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee, TFLint.
 - 컨테이너와 배포: Docker Compose, Terraform, Terraform AWS provider, GitHub Actions의
   `aws-actions/configure-aws-credentials`와 `aws-actions/amazon-ecr-login`.
 
 Terraform은 HashiCorp의 상표입니다. Amazon Web Services와 AWS는 Amazon.com, Inc. 또는 그 계열사의
-상표입니다. 그 밖의 이름은 각 소유자의 상표입니다. 이 프로젝트는 이 README에 나오는 어떤 회사나
-프로젝트와도 제휴 관계가 없으며, 그 회사나 프로젝트의 후원이나 보증을 받지 않습니다.
+상표입니다. MongoDB는 MongoDB, Inc.의 등록 상표입니다. Redis는 Redis Ltd.의 등록 상표이며, 그에
+관한 모든 권리는 Redis Ltd.에 있습니다. 그 밖의 이름은 각 소유자의 상표입니다. 이 프로젝트는
+이 README에 나오는 어떤 회사나 프로젝트와도 제휴 관계가 없으며, 그 회사나 프로젝트의 후원이나 보증을
+받지 않습니다.
 
 ## 라이선스
 
