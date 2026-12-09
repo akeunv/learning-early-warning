@@ -3,7 +3,7 @@
 // Purpose:    demo and measurement data. Leaves a database that has learners alone.
 // Parameters: --learners <n>  learners to create (default 2000)
 //             --seed <n>      random seed; the same seed gives the same rows (default 1)
-//             --reset         empty the domain tables first
+//             --reset         empty the domain and aggregation tables first
 //             Reads DATABASE_URL from the environment or a .env file.
 // Example:    npm run seed --workspace services/api -- --learners 5000 --seed 7
 import { ConsoleLogger } from '@nestjs/common';

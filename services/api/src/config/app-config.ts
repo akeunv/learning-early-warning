@@ -6,6 +6,14 @@ export const APP_CONFIG = Symbol('APP_CONFIG');
 export interface AppConfig {
   port: number;
   databaseUrl: string;
+  redisUrl: string;
+}
+
+/** Settings of the worker process, which does not listen on a port. */
+export interface WorkerConfig {
+  databaseUrl: string;
+  redisUrl: string;
+  mongodbUrl: string;
 }
 
 type Environment = Record<string, string | undefined>;
@@ -22,7 +30,23 @@ export function parseAppConfig(environment: Environment): AppConfig {
   return {
     port: parsePort(environment.PORT),
     databaseUrl: parseDatabaseUrl(environment.DATABASE_URL),
+    redisUrl: parseRedisUrl(environment.REDIS_URL),
   };
+}
+
+export function parseWorkerConfig(environment: Environment): WorkerConfig {
+  return {
+    databaseUrl: parseDatabaseUrl(environment.DATABASE_URL),
+    redisUrl: parseRedisUrl(environment.REDIS_URL),
+    mongodbUrl: parseMongodbUrl(environment.MONGODB_URL),
+  };
+}
+
+export function loadWorkerConfig(
+  environment: Environment = process.env,
+  envFilePath = '.env',
+): WorkerConfig {
+  return parseWorkerConfig(mergeEnvironment(environment, envFilePath));
 }
 
 /**
@@ -74,17 +98,45 @@ function parsePort(value: string | undefined): number {
 }
 
 function parseDatabaseUrl(value: string | undefined): string {
-  if (value === undefined || value === '') {
-    throw new Error('DATABASE_URL is required.');
+  return parseUrl('DATABASE_URL', value, ['postgres:', 'postgresql:']);
+}
+
+function parseRedisUrl(value: string | undefined): string {
+  return parseUrl('REDIS_URL', value, ['redis:', 'rediss:']);
+}
+
+function parseMongodbUrl(value: string | undefined): string {
+  const required = requireValue('MONGODB_URL', value);
+  // A replica set URL lists several hosts, which the URL class cannot parse,
+  // so only the scheme is checked here and the driver checks the rest.
+  if (!/^mongodb(\+srv)?:\/\//.test(required)) {
+    throw new Error('MONGODB_URL must be a mongodb:// or mongodb+srv:// URL.');
   }
+  return required;
+}
+
+function parseUrl(
+  name: string,
+  value: string | undefined,
+  protocols: string[],
+): string {
+  const required = requireValue(name, value);
   let protocol: string;
   try {
-    protocol = new URL(value).protocol;
+    protocol = new URL(required).protocol;
   } catch {
     protocol = '';
   }
-  if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
-    throw new Error('DATABASE_URL must be a postgres:// or postgresql:// URL.');
+  if (!protocols.includes(protocol)) {
+    const schemes = protocols.map((scheme) => `${scheme}//`).join(' or ');
+    throw new Error(`${name} must be a ${schemes} URL.`);
+  }
+  return required;
+}
+
+function requireValue(name: string, value: string | undefined): string {
+  if (value === undefined || value === '') {
+    throw new Error(`${name} is required.`);
   }
   return value;
 }

@@ -2,10 +2,13 @@ import { defineConfig } from 'vitest/config';
 
 // Three projects share one run so that line coverage counts every test kind
 // together: `vitest run --project unit` (or integration, e2e) runs one of them.
-// Integration and e2e tests start one PostgreSQL container per project through
-// Testcontainers, so they need Docker.
+// Integration and e2e tests start one PostgreSQL, Redis and MongoDB container
+// per project through Testcontainers, so they need Docker.
 const databaseProject = {
-  globalSetup: ['test/support/postgres-global-setup.ts'],
+  globalSetup: [
+    'test/support/postgres-global-setup.ts',
+    'test/support/queue-global-setup.ts',
+  ],
   testTimeout: 30_000,
   hookTimeout: 120_000,
 };
@@ -38,9 +41,14 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
-      // main.ts and the command-line entry points only read the environment
+      // main.ts, worker.ts and the command-line entry points only read the environment
       // and call functions that the tests cover.
-      exclude: ['src/**/*.spec.ts', 'src/main.ts', 'src/cli/**'],
+      exclude: [
+        'src/**/*.spec.ts',
+        'src/main.ts',
+        'src/worker.ts',
+        'src/cli/**',
+      ],
       thresholds: { lines: 80 },
     },
   },

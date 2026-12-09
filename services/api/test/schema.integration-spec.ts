@@ -36,15 +36,17 @@ describe('Database schema (integration)', () => {
     await connection.pool.end();
   });
 
-  it('creates the seven domain tables', async () => {
+  it('creates the seven domain tables and the two aggregation tables', async () => {
     const result = await connection.database.execute<{ table_name: string }>(
       sql`select table_name from information_schema.tables
           where table_schema = 'public' order by table_name`,
     );
     expect(result.rows.map((row) => row.table_name)).toEqual([
+      'aggregation_run',
       'assessment',
       'course',
       'course_run',
+      'daily_activity',
       'enrollment',
       'learner',
       'material',
