@@ -1,7 +1,8 @@
-# Local stack: PostgreSQL, a one-off migration run, and the API.
+# Local stack: PostgreSQL, Redis, MongoDB, a one-off migration run, the API
+# and the worker.
 #
 # Example:
-#   cp .env.example .env      # then set POSTGRES_PASSWORD
+#   cp .env.example .env      # then set POSTGRES_PASSWORD, REDIS_PASSWORD and MONGODB_PASSWORD
 #   docker compose up --build -d
 #   docker compose run --rm migrate node dist/cli/seed.js
 #
@@ -12,8 +13,9 @@ x-api-runtime: &api-runtime
   build:
     context: .
     dockerfile: services/api/Dockerfile
-  environment:
+  environment: &api-environment
     DATABASE_URL: postgres://app:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/learning_early_warning
+    REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379
   read_only: true
   tmpfs:
     - /tmp
@@ -40,6 +42,50 @@ services:
       timeout: 3s
       retries: 30
 
+  redis:
+    # Keep in step with REDIS_IMAGE in services/api/test/support/queue-global-setup.ts.
+    image: redis:8.12.2-trixie
+    # The append-only file is written every second, so a restart loses at most
+    # the last second of queued events (ADR 0011).
+    command:
+      [
+        redis-server,
+        --appendonly,
+        'yes',
+        --appendfsync,
+        everysec,
+        --requirepass,
+        '${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}',
+      ]
+    environment:
+      # redis-cli in the health check reads the password from this variable.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    volumes:
+      - redis-data:/data
+    ports:
+      - 127.0.0.1:6379:6379
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mongodb:
+    # Keep in step with MONGODB_IMAGE in services/api/test/support/queue-global-setup.ts.
+    image: mongo:9.0.8-resolute
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: app
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGODB_PASSWORD:?Set MONGODB_PASSWORD in .env}
+    volumes:
+      - mongodb-data:/data/db
+    ports:
+      - 127.0.0.1:27017:27017
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping')"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   migrate:
     <<: *api-runtime
     command: [node, dist/cli/migrate.js]
@@ -55,6 +101,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -65,5 +113,25 @@ services:
       timeout: 3s
       retries: 12
 
+  worker:
+    <<: *api-runtime
+    command: [node, dist/worker.js]
+    # Only the worker uses MongoDB, so only it gets the password.
+    environment:
+      <<: *api-environment
+      MONGODB_URL: mongodb://app:${MONGODB_PASSWORD:?Set MONGODB_PASSWORD in .env}@mongodb:27017/learning_early_warning?authSource=admin
+    restart: unless-stopped
+    # Stopping waits for the jobs in progress (SIGTERM closes the workers).
+    stop_grace_period: 30s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+
 volumes:
   postgres-data:
+  redis-data:
+  mongodb-data:

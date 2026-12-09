@@ -4,16 +4,22 @@ import { join } from 'node:path';
 import {
   loadAppConfig,
   loadDatabaseUrl,
+  loadWorkerConfig,
   parseAppConfig,
+  parseWorkerConfig,
 } from './app-config.js';
 
 const DATABASE_URL = 'postgres://app:not-a-secret@localhost:5432/app';
+const REDIS_URL = 'redis://:not-a-secret@localhost:6379';
+const MONGODB_URL =
+  'mongodb://app:not-a-secret@localhost:27017/?authSource=admin';
 
 describe('parseAppConfig', () => {
   it('reads PORT and DATABASE_URL', () => {
-    expect(parseAppConfig({ PORT: '8080', DATABASE_URL })).toEqual({
+    expect(parseAppConfig({ PORT: '8080', DATABASE_URL, REDIS_URL })).toEqual({
       port: 8080,
       databaseUrl: DATABASE_URL,
+      redisUrl: REDIS_URL,
     });
   });
 
@@ -21,15 +27,17 @@ describe('parseAppConfig', () => {
     ['not set', undefined],
     ['empty', ''],
   ])('uses port 3000 when PORT is %s', (_case, port) => {
-    expect(parseAppConfig({ PORT: port, DATABASE_URL }).port).toBe(3000);
+    expect(parseAppConfig({ PORT: port, DATABASE_URL, REDIS_URL }).port).toBe(
+      3000,
+    );
   });
 
   it.each(['abc', '3000abc', '-1', '0', '65536', '1.5', ' 3000'])(
     'rejects PORT=%j',
     (port) => {
-      expect(() => parseAppConfig({ PORT: port, DATABASE_URL })).toThrow(
-        /PORT must be an integer from 1 to 65535/,
-      );
+      expect(() =>
+        parseAppConfig({ PORT: port, DATABASE_URL, REDIS_URL }),
+      ).toThrow(/PORT must be an integer from 1 to 65535/);
     },
   );
 
@@ -37,23 +45,92 @@ describe('parseAppConfig', () => {
     ['not set', undefined],
     ['empty', ''],
   ])('rejects DATABASE_URL that is %s', (_case, databaseUrl) => {
-    expect(() => parseAppConfig({ DATABASE_URL: databaseUrl })).toThrow(
-      /DATABASE_URL is required/,
-    );
+    expect(() =>
+      parseAppConfig({ DATABASE_URL: databaseUrl, REDIS_URL }),
+    ).toThrow(/DATABASE_URL is required/);
   });
 
   it('rejects a DATABASE_URL that is not a PostgreSQL URL without echoing it', () => {
     const value = 'mysql://user:hunter2@localhost/app';
-    expect(() => parseAppConfig({ DATABASE_URL: value })).toThrow(
+    expect(() => parseAppConfig({ DATABASE_URL: value, REDIS_URL })).toThrow(
       /DATABASE_URL must be a postgres:\/\/ or postgresql:\/\/ URL/,
     );
-    expect(() => parseAppConfig({ DATABASE_URL: value })).not.toThrow(
-      /hunter2/,
+    expect(() =>
+      parseAppConfig({ DATABASE_URL: value, REDIS_URL }),
+    ).not.toThrow(/hunter2/);
+  });
+
+  it.each([
+    ['not set', undefined],
+    ['empty', ''],
+  ])('rejects REDIS_URL that is %s', (_case, redisUrl) => {
+    expect(() => parseAppConfig({ DATABASE_URL, REDIS_URL: redisUrl })).toThrow(
+      /REDIS_URL is required/,
+    );
+  });
+
+  it.each([
+    'redis://localhost:6379',
+    'rediss://user:pass@cache.example:6380/2',
+  ])('accepts REDIS_URL=%s', (redisUrl) => {
+    expect(parseAppConfig({ DATABASE_URL, REDIS_URL: redisUrl }).redisUrl).toBe(
+      redisUrl,
+    );
+  });
+
+  it('rejects a REDIS_URL that is not a Redis URL without echoing it', () => {
+    const value = 'http://user:hunter2@localhost:6379';
+    expect(() => parseAppConfig({ DATABASE_URL, REDIS_URL: value })).toThrow(
+      /REDIS_URL must be a redis:\/\/ or rediss:\/\/ URL/,
+    );
+    expect(() =>
+      parseAppConfig({ DATABASE_URL, REDIS_URL: value }),
+    ).not.toThrow(/hunter2/);
+  });
+});
+
+describe('parseWorkerConfig', () => {
+  it('reads DATABASE_URL, REDIS_URL and MONGODB_URL and ignores PORT', () => {
+    expect(
+      parseWorkerConfig({ PORT: 'abc', DATABASE_URL, REDIS_URL, MONGODB_URL }),
+    ).toEqual({
+      databaseUrl: DATABASE_URL,
+      redisUrl: REDIS_URL,
+      mongodbUrl: MONGODB_URL,
+    });
+  });
+
+  it('accepts a mongodb+srv:// URL', () => {
+    const mongodbUrl = 'mongodb+srv://app:pass@cluster.example/';
+    expect(
+      parseWorkerConfig({ DATABASE_URL, REDIS_URL, MONGODB_URL: mongodbUrl })
+        .mongodbUrl,
+    ).toBe(mongodbUrl);
+  });
+
+  it.each([
+    ['not set', undefined, /MONGODB_URL is required/],
+    ['empty', '', /MONGODB_URL is required/],
+    [
+      'not a MongoDB URL',
+      'postgres://app:hunter2@localhost/app',
+      /MONGODB_URL must be a mongodb:\/\/ or mongodb\+srv:\/\/ URL/,
+    ],
+  ])('rejects MONGODB_URL that is %s', (_case, mongodbUrl, message) => {
+    const environment = { DATABASE_URL, REDIS_URL, MONGODB_URL: mongodbUrl };
+    expect(() => parseWorkerConfig(environment)).toThrow(message);
+    expect(() => parseWorkerConfig(environment)).not.toThrow(/hunter2/);
+  });
+
+  it('rejects a missing REDIS_URL', () => {
+    expect(() => parseWorkerConfig({ DATABASE_URL, MONGODB_URL })).toThrow(
+      /REDIS_URL is required/,
     );
   });
 });
 
 describe('loadAppConfig', () => {
+  const ENV_FILE = `PORT=4000\nDATABASE_URL=${DATABASE_URL}\nREDIS_URL=${REDIS_URL}\n`;
   let directory: string;
   let envFilePath: string;
 
@@ -67,20 +144,21 @@ describe('loadAppConfig', () => {
   });
 
   it('reads values from the env file', () => {
-    writeFileSync(envFilePath, `PORT=4000\nDATABASE_URL=${DATABASE_URL}\n`);
+    writeFileSync(envFilePath, ENV_FILE);
     expect(loadAppConfig({}, envFilePath)).toEqual({
       port: 4000,
       databaseUrl: DATABASE_URL,
+      redisUrl: REDIS_URL,
     });
   });
 
   it('lets environment variables override the env file', () => {
-    writeFileSync(envFilePath, `PORT=4000\nDATABASE_URL=${DATABASE_URL}\n`);
+    writeFileSync(envFilePath, ENV_FILE);
     expect(loadAppConfig({ PORT: '5000' }, envFilePath).port).toBe(5000);
   });
 
   it('treats an empty environment variable as not set', () => {
-    writeFileSync(envFilePath, `PORT=4000\nDATABASE_URL=${DATABASE_URL}\n`);
+    writeFileSync(envFilePath, ENV_FILE);
     expect(loadAppConfig({ PORT: '' }, envFilePath).port).toBe(4000);
   });
 
@@ -90,9 +168,24 @@ describe('loadAppConfig', () => {
   });
 
   it('works without an env file', () => {
-    expect(loadAppConfig({ DATABASE_URL }, envFilePath)).toEqual({
+    expect(loadAppConfig({ DATABASE_URL, REDIS_URL }, envFilePath)).toEqual({
       port: 3000,
       databaseUrl: DATABASE_URL,
+      redisUrl: REDIS_URL,
+    });
+  });
+
+  it('reads the worker settings from the env file and the environment', () => {
+    writeFileSync(
+      envFilePath,
+      `DATABASE_URL=${DATABASE_URL}
+REDIS_URL=${REDIS_URL}
+`,
+    );
+    expect(loadWorkerConfig({ MONGODB_URL }, envFilePath)).toEqual({
+      databaseUrl: DATABASE_URL,
+      redisUrl: REDIS_URL,
+      mongodbUrl: MONGODB_URL,
     });
   });
 });

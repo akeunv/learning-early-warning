@@ -4,7 +4,8 @@ English | [한국어](README.ko.md)
 
 Learning Early Warning is a backend service that helps tutors of online courses notice early which
 learners may need help. The service is under development: at this stage the API serves the learner
-endpoints and health checks, and each section below is written when the part it describes is built.
+endpoints and health checks and takes learning events, and a worker stores the events and counts
+them each night. Each section below is written when the part it describes is built.
 
 This is a personal project for education and portfolio purposes; the learners and activity inside
 the service are synthetic data.
@@ -27,15 +28,22 @@ The design decisions are recorded as architecture decision records (ADRs) in `do
 - [ADR 0008: Terraform state - an S3 bucket that the foundation layer creates, started from local state](docs/adr/0008-terraform-state-storage.md)
 - [ADR 0009: CI image publishing - a GitHub OIDC role that trusts the main branch only](docs/adr/0009-ci-image-publishing.md)
 - [ADR 0010: Runtime layer - one EC2 instance in the default VPC, reached through Session Manager only](docs/adr/0010-runtime-host-and-access.md)
+- [ADR 0011: Learning event ingestion - a BullMQ queue between the API and MongoDB](docs/adr/0011-learning-event-queue.md)
+- [ADR 0012: Learning event ingestion - idempotency by the client's event ID](docs/adr/0012-learning-event-idempotency.md)
+- [ADR 0013: Learning event ingestion - five attempts with backoff, then the failed set](docs/adr/0013-learning-event-retries.md)
+- [ADR 0014: Learning event contract - a JSON Schema file checked with Ajv](docs/adr/0014-learning-event-contract.md)
+- [ADR 0015: Nightly aggregation - recompute one UTC day and replace it in one transaction](docs/adr/0015-nightly-aggregation.md)
+- [ADR 0016: Worker process - the API image run as a separate process](docs/adr/0016-worker-process.md)
 
 ## Build and run
 
-The service runs as a docker compose stack, which needs Docker. The stack starts PostgreSQL, applies
-the database migrations with a one-off `migrate` service, and then starts the API. The database
-password comes from `.env` in the repository root, which git ignores. To start the stack and fill
-the database with synthetic data, run the following commands in order from the repository root.
-After the first command copies `.env.example` to `.env`, set a password in `POSTGRES_PASSWORD` in
-`.env` before the next command.
+The service runs as a docker compose stack, which needs Docker. The stack starts PostgreSQL, Redis
+and MongoDB, applies the database migrations with a one-off `migrate` service, and then starts the
+API and the worker. The passwords of PostgreSQL, Redis and MongoDB come from `.env` in the
+repository root, which git ignores. To start the stack and fill the database with synthetic data,
+run the following commands in order from the repository root. After the first command copies
+`.env.example` to `.env`, set passwords in `POSTGRES_PASSWORD`, `REDIS_PASSWORD` and
+`MONGODB_PASSWORD` in `.env` before the next command.
 
 ```bash
 cp .env.example .env                                   # copy .env.example to .env
@@ -45,25 +53,28 @@ docker compose run --rm migrate node dist/cli/seed.js  # add synthetic courses a
 
 The seed command creates 2,000 learners by default (`--learners`) from a random seed (`--seed`, 1
 by default), and the same seed gives the same rows. The command leaves a database that already has
-learners unchanged; `--reset` empties the domain tables first.
+learners unchanged; `--reset` first empties the domain tables and the tables
+of the nightly aggregation, `daily_activity` and `aggregation_run`.
 
 The following commands check that the stack answers requests. The stack's API takes requests on
-`127.0.0.1:3000`, and its PostgreSQL takes connections on `127.0.0.1:5432`. The first returns status
-200 when the API is connected to PostgreSQL, and the second returns the course runs that the seed
+`127.0.0.1:3000`. Its PostgreSQL, Redis and MongoDB take connections on `127.0.0.1` at ports 5432,
+6379 and 27017. The first command returns status 200 when the API is connected to PostgreSQL and
+Redis, and the second returns the course runs that the seed
 command added.
 
 ```bash
-curl -i http://127.0.0.1:3000/health/ready  # check the API and its database connection
+curl -i http://127.0.0.1:3000/health/ready  # check the API and its PostgreSQL and Redis connections
 curl http://127.0.0.1:3000/course-runs      # list the synthetic course runs
 ```
 
 For development, the API also runs directly on the PC against the PostgreSQL of the stack. The API
 runs on Node.js 26, the version in `.nvmrc`, and the root `package.json` declares the TypeScript
 parts as npm workspaces, so one `npm ci` at the repository root installs the dependencies of every
-part. The API on the PC connects to PostgreSQL with `DATABASE_URL` from `services/api/.env`, so
-after the second command creates that file, replace the password `change-me` in `DATABASE_URL` with
-the value of `POSTGRES_PASSWORD` in the root `.env`. The API on the PC and the API of the stack both
-use port 3000, so stop the stack's API container before you start the API on the PC.
+part. The API on the PC connects to PostgreSQL with `DATABASE_URL` and to Redis with `REDIS_URL`,
+both from `services/api/.env`, so after the second command creates that file, replace the password
+`change-me` in `DATABASE_URL` and `REDIS_URL` with the values of `POSTGRES_PASSWORD` and
+`REDIS_PASSWORD` in the root `.env`. The API on the PC and the API of the stack both use port 3000,
+so stop the stack's API container before you start the API on the PC.
 
 ```bash
 npm ci                                            # install the dependencies from the lock file
@@ -81,6 +92,17 @@ API checks the settings at start-up and stops with a message if a value is inval
 | --- | --- | --- |
 | `PORT` | `3000` | The port that the API listens on, an integer from 1 to 65535 |
 | `DATABASE_URL` | None, required | A `postgres://` or `postgresql://` connection URL |
+| `REDIS_URL` | None, required | A `redis://` or `rediss://` connection URL |
+
+The worker reads its settings in the same way: from environment variables and from a `.env` file in
+the folder where it starts, and it checks them at start-up. The worker does not listen on a port, so
+it has no `PORT` setting.
+
+| Setting | Default | Value |
+| --- | --- | --- |
+| `DATABASE_URL` | None, required | A `postgres://` or `postgresql://` connection URL |
+| `REDIS_URL` | None, required | A `redis://` or `rediss://` connection URL |
+| `MONGODB_URL` | None, required | A `mongodb://` or `mongodb+srv://` connection URL |
 
 The learner API names the learner in the path. Request bodies are JSON, and every error is returned
 as `application/problem+json` ([ADR 0005](docs/adr/0005-api-error-responses.md)).
@@ -94,9 +116,38 @@ as `application/problem+json` ([ADR 0005](docs/adr/0005-api-error-responses.md))
 | `POST /learners/{learnerId}/submissions` | Records the learner's submission of the assessment `assessmentId` |
 | `GET /learners/{learnerId}/course-runs/{courseRunId}/progress` | Each assessment with its due time and submission, and the next one due |
 
+A client sends learning events to `POST /learning-events` as `{ "events": [...] }`, with 1 to 100
+events in one request. Each event follows the JSON Schema `contracts/learning-event/v1.schema.json`,
+and `contracts/learning-event/examples/` holds valid and invalid example events. When every event
+passes the check, the API puts one job per event on a BullMQ queue in Redis and answers
+`202 Accepted` with the number of events. When an event fails the check, the API answers
+`400 Bad Request` with the fields that failed the check, such as `events.1.occurredAt`, and queues
+no event of the request. When Redis does not answer, the API answers `503 Service Unavailable`, and
+the client sends the whole request again; the event ID keeps an event from being stored twice
+([ADR 0011](docs/adr/0011-learning-event-queue.md),
+[ADR 0012](docs/adr/0012-learning-event-idempotency.md),
+[ADR 0014](docs/adr/0014-learning-event-contract.md)).
+
+The worker is a separate process that runs from the API image
+([ADR 0016](docs/adr/0016-worker-process.md)). The worker takes the jobs and stores each event in
+MongoDB, with the event ID as the document ID. When MongoDB fails, the worker tries the event again,
+up to five attempts with a delay that doubles each time, and an event that fails every attempt stays
+in the queue's failed set ([ADR 0013](docs/adr/0013-learning-event-retries.md)). Every night at
+02:00 UTC, the worker counts the events of the UTC day before per learner and material, and replaces
+that day's rows in the PostgreSQL table `daily_activity`. The count skips events whose learner or
+material is not in PostgreSQL, and each run writes a row with its counts to `aggregation_run`
+([ADR 0015](docs/adr/0015-nightly-aggregation.md)). The following commands, run in the stack's
+worker container, move the failed events back to the queue and count one UTC day again.
+
+```bash
+docker compose exec worker node dist/cli/retry-failed-events.js          # move the failed events back to the queue
+docker compose exec worker node dist/cli/aggregate.js --date 2026-03-01  # count the UTC day 2026-03-01 again
+```
+
 The API also serves two health check endpoints. `GET /health/live` returns status 200 while the
-process runs. `GET /health/ready` returns status 200 when PostgreSQL answers a query, and status 503
-when it does not; the docker compose stack uses this endpoint as the API's health check.
+process runs. `GET /health/ready` returns status 200 when PostgreSQL answers a query and Redis
+answers a command, and status 503 when either does not; the docker compose stack uses this endpoint
+as the API's health check.
 
 ## Deployment on AWS
 
@@ -180,11 +231,12 @@ terraform init -backend-config=backend.hcl
 terraform apply -var image_tag=<tag>        # a full commit SHA, or local-<short SHA>
 ```
 
-When the instance first starts, it installs Docker, signs in to ECR, creates a random database
-password and starts the compose stack. In a trial on 2026-12-08, the API's health check on the
-instance passed 98 seconds after `terraform apply` started. The trial used the default instance type
-`c7i-flex.large` in `ap-southeast-2a`, the Amazon Linux 2023 image `ami-0447ae07d2969fb2e`, Docker
-25.0.14 and Docker Compose 5.8.1, and the instance had no image cached.
+When the instance first starts, it installs Docker, signs in to ECR, creates random passwords for
+PostgreSQL, Redis and MongoDB, and starts the compose stack. In a trial on 2026-12-08, the API's
+health check on the instance passed 98 seconds after `terraform apply` started. The trial used the
+default instance type `c7i-flex.large` in `ap-southeast-2a`, the Amazon Linux 2023 image
+`ami-0447ae07d2969fb2e`, Docker 25.0.14 and Docker Compose 5.8.1, and the instance had no image
+cached.
 
 The instance opens no inbound port, and an engineer reaches it through Session Manager. The output
 `shell_session_command` of the runtime layer is the command that opens a shell on the instance, and
@@ -202,17 +254,17 @@ While the port forwarding runs, the following commands, in the first terminal, c
 instance and then remove the runtime layer.
 
 ```bash
-curl -i http://127.0.0.1:3000/health/ready  # check the API on the instance and its database
+curl -i http://127.0.0.1:3000/health/ready  # check the API on the instance and its connections
 terraform destroy -var image_tag=<tag>      # remove the runtime layer
 ```
 
 ## Tests and CI
 
 `scripts/check.sh` runs every check in a fixed order and stops at the first check that fails. The
-script needs Node.js with `npm ci` done, and a running Docker engine: the integration and
-end-to-end tests start PostgreSQL in a container, the image build uses Docker, and the image scan,
-the Terraform checks, the link check and the secret scan run in containers pinned to a version. The
-Terraform validation also needs network access, because it downloads the AWS provider.
+script needs Node.js with `npm ci` done, and a running Docker engine: the integration and end-to-end
+tests start PostgreSQL, Redis and MongoDB in containers, the image build uses Docker, and the image
+scan, the Terraform checks, the link check and the secret scan run in containers pinned to a
+version. The Terraform validation also needs network access, because it downloads the AWS provider.
 
 ```bash
 bash scripts/check.sh
@@ -238,10 +290,12 @@ The script runs the following checks in this order.
 
 The three kinds of tests are in `services/api`. Unit tests sit next to the code that they test, in
 `src/**/*.spec.ts`, and need no database. Integration tests, in `test/*.integration-spec.ts`, check
-the migrations, the database constraints and the seed command against PostgreSQL. End-to-end tests,
-in `test/*.e2e-spec.ts`, send HTTP requests to the whole API with Supertest. For the integration and
-end-to-end tests, Testcontainers starts one PostgreSQL container per kind of test, and each test
-file creates a database of its own. The line coverage counts the three kinds together. The
+the migrations, the database constraints and the seed command against PostgreSQL, and the worker and
+the nightly aggregation against PostgreSQL, Redis and MongoDB. End-to-end tests, in
+`test/*.e2e-spec.ts`, send HTTP requests to the whole API with Supertest. For the integration and
+end-to-end tests, Testcontainers starts one PostgreSQL, one Redis and one MongoDB container per kind
+of test, and each test file uses databases and queues of its own. The coverage check runs the three
+kinds of tests together, so a line counts as covered when at least one test of any kind runs it. The
 following commands run one kind of test alone, without the coverage check.
 
 ```bash
@@ -271,15 +325,19 @@ This project is built on open-source software. Thanks to the people who make and
 projects:
 
 - The service: Node.js, NestJS with Express, Drizzle ORM, node-postgres, class-validator,
-  class-transformer, RxJS and PostgreSQL.
+  class-transformer, RxJS, BullMQ, ioredis, the MongoDB Node.js Driver, Ajv, ajv-formats,
+  PostgreSQL, Redis® Open Source 8.12 and MongoDB® Community Server 9.0 (both unmodified, from
+  their official container images).
 - Tests and checks: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,
   Prettier, markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee and TFLint.
 - Containers and deployment: Docker Compose, Terraform, the Terraform AWS provider, and the GitHub
   Actions `aws-actions/configure-aws-credentials` and `aws-actions/amazon-ecr-login`.
 
 Terraform is a trademark of HashiCorp. Amazon Web Services and AWS are trademarks of Amazon.com,
-Inc. or its affiliates. Other names are trademarks of their respective owners. This project is not
-affiliated with, sponsored by or endorsed by any company or project named in this README.
+Inc. or its affiliates. MongoDB is a registered trademark of MongoDB, Inc. Redis is a registered
+trademark of Redis Ltd. Any rights therein are reserved to Redis Ltd. Other names are trademarks of
+their respective owners. This project is not affiliated with, sponsored by or endorsed by any
+company or project named in this README.
 
 ## License
 

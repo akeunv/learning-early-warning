@@ -34,7 +34,8 @@ export async function seedDatabase(
 
     if (options.reset) {
       await transaction.execute(
-        sql`truncate table submission, assessment, material, enrollment, learner, course_run, course`,
+        // The aggregation tables go too: their rows count the learners and materials removed here.
+        sql`truncate table daily_activity, aggregation_run, submission, assessment, material, enrollment, learner, course_run, course`,
       );
     } else {
       const [existing] = await transaction

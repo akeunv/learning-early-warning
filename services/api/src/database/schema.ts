@@ -5,6 +5,7 @@ import {
   integer,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -118,4 +119,56 @@ export const submission = pgTable(
     unique().on(table.assessmentId, table.learnerId),
     index().on(table.learnerId),
   ],
+);
+
+/**
+ * OULAD `studentVle`: clicks per learner, material and UTC day, which the
+ * nightly aggregation writes from the learning events. OULAD counts days from
+ * the start of the course run; `activity_date` is the calendar date instead.
+ */
+export const dailyActivity = pgTable(
+  'daily_activity',
+  {
+    learnerId: uuid('learner_id')
+      .notNull()
+      .references(() => learner.id),
+    materialId: uuid('material_id')
+      .notNull()
+      .references(() => material.id),
+    activityDate: date('activity_date', { mode: 'string' }).notNull(),
+    clickCount: integer('click_count').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.learnerId, table.materialId, table.activityDate],
+    }),
+    index().on(table.activityDate),
+  ],
+);
+
+export const aggregationRunStatus = pgEnum('aggregation_run_status', [
+  'succeeded',
+  'failed',
+]);
+
+/**
+ * One run of the nightly aggregation for one UTC day, for the operators. The
+ * counts stay empty when the run failed.
+ */
+export const aggregationRun = pgTable(
+  'aggregation_run',
+  {
+    id: id(),
+    activityDate: date('activity_date', { mode: 'string' }).notNull(),
+    status: aggregationRunStatus('status').notNull(),
+    startedAt: timestampWithZone('started_at').notNull(),
+    finishedAt: timestampWithZone('finished_at').notNull(),
+    /** Learning events of the day in MongoDB. */
+    eventsRead: integer('events_read'),
+    /** daily_activity rows written for the day. */
+    rowsWritten: integer('rows_written'),
+    /** Events whose learner or material is not in PostgreSQL. */
+    eventsSkipped: integer('events_skipped'),
+  },
+  (table) => [index().on(table.activityDate, table.startedAt)],
 );

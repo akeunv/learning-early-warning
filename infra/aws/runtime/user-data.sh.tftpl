@@ -20,9 +20,10 @@ rm /tmp/docker-compose
 aws ecr get-login-password --region ${region} \
   | docker login --username AWS --password-stdin ${ecr_registry}
 
-# A new random PostgreSQL password for each instance, readable by root only.
+# New random PostgreSQL, Redis and MongoDB passwords for each instance, readable by root only.
 install --directory --mode 0700 /opt/app
-(umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)" >/opt/app/.env)
+(umask 077 && printf 'POSTGRES_PASSWORD=%s\nREDIS_PASSWORD=%s\nMONGODB_PASSWORD=%s\n' \
+  "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" >/opt/app/.env)
 
 cat >/opt/app/compose.yml <<'COMPOSE'
 ${compose_file}
