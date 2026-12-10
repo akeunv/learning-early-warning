@@ -4,8 +4,9 @@ English | [한국어](README.ko.md)
 
 Learning Early Warning is a backend service that helps tutors of online courses notice early which
 learners may need help. The service is under development: at this stage the API serves the learner
-endpoints and health checks and takes learning events, and a worker stores the events and counts
-them each night. Each section below is written when the part it describes is built.
+endpoints and health checks and takes learning events, a worker stores the events and counts them
+each night, and a training command trains the risk model on a public dataset. Each section below is
+written when the part it describes is built.
 
 This is a personal project for education and portfolio purposes; the learners and activity inside
 the service are synthetic data.
@@ -13,6 +14,57 @@ the service are synthetic data.
 ## Architecture
 
 ## Components
+
+### Risk model training
+
+The risk model gives each learner a risk score between 0 and 1: the higher the score, the more
+likely the learner is to withdraw from or fail a course run. The training command `early-warning-ml`
+in `ml/` prepares the data and trains this model. It is a Python program that runs on a PC when the
+data is to be prepared or a model trained, separately from the service's docker compose stack.
+
+The command stores its files in an object store, such as a local folder. By default the object store
+is the `data` folder at the repository root, which git ignores. The setting `OBJECT_STORAGE_DIR`, in
+the environment or in `.env` at the repository root, names another folder; a relative folder is
+relative to the repository root.
+
+```bash
+uv run --directory ml early-warning-ml ingest --source oulad
+uv run --directory ml early-warning-ml train --model-version 2026-12-10.1
+```
+
+The `ingest` command downloads the Open University Learning Analytics Dataset (OULAD) zip, stores
+the zip under the name of its SHA-256 hash, and records the URL, the hash, the size and the download
+time in the manifest file `raw/oulad/manifest.json`. It then converts each of the seven tables in
+the zip to a Parquet file ([ADR 0018](docs/adr/0018-oulad-ingestion.md)). When the hash of the
+stored zip equals the hash in the manifest and every Parquet file exists, a second run downloads and
+converts nothing.
+
+The `train` command trains the risk model in the following steps. The details are in
+[ADR 0019](docs/adr/0019-risk-model-training.md).
+
+1. **Build the training examples**: The command builds one training example for each learner at each
+   weekly snapshot day, the days 7, 14, and so on up to 70 after the start of a course run.
+   - Five features: the snapshot day itself, and four values computed from the learner's clicks
+     before the snapshot day
+   - Outcome: whether the learner withdrew from or failed the course run
+2. **Train and evaluate**: The command fits a logistic regression from scikit-learn on the examples
+   of the course runs that started in February 2013, October 2013 and February 2014 (2013B, 2013J,
+   2014B), and evaluates it on the examples of the course runs that started in October 2014 (2014J).
+3. **Save**: The command writes the model file `model.json` and the evaluation results
+   `metrics.json` to `models/risk/<model version>/` in the object store. When that model version
+   already exists, the command overwrites nothing and stops with an error.
+
+The model file holds, for each feature, its transform, mean, standard deviation and coefficient, and
+the intercept. The file's format is a contract between training and any program that computes scores
+from the file. The contract is in `contracts/risk-model/`
+([ADR 0020](docs/adr/0020-risk-model-contract.md)) and holds the following files:
+
+- The JSON Schema of the model file
+- Valid and invalid example model files
+- Example inputs with their expected scores
+
+The training tests check that the scores computed from the model file equal the scores of the fitted
+scikit-learn model.
 
 ## Design decisions
 
@@ -34,6 +86,10 @@ The design decisions are recorded as architecture decision records (ADRs) in `do
 - [ADR 0014: Learning event contract - a JSON Schema file checked with Ajv](docs/adr/0014-learning-event-contract.md)
 - [ADR 0015: Nightly aggregation - recompute one UTC day and replace it in one transaction](docs/adr/0015-nightly-aggregation.md)
 - [ADR 0016: Worker process - the API image run as a separate process](docs/adr/0016-worker-process.md)
+- [ADR 0017: Machine learning (ML) development toolchain - Python 3.14 with uv and a lock file](docs/adr/0017-ml-toolchain.md)
+- [ADR 0018: OULAD ingestion - the raw zip named by its hash, and one Parquet file per table](docs/adr/0018-oulad-ingestion.md)
+- [ADR 0019: Risk model training - weekly snapshots, with withdrawal or failure as the outcome](docs/adr/0019-risk-model-training.md)
+- [ADR 0020: Risk model contract - a JSON file of coefficients, checked with a JSON Schema](docs/adr/0020-risk-model-contract.md)
 
 ## Build and run
 
@@ -261,10 +317,18 @@ terraform destroy -var image_tag=<tag>      # remove the runtime layer
 ## Tests and CI
 
 `scripts/check.sh` runs every check in a fixed order and stops at the first check that fails. The
-script needs Node.js with `npm ci` done, and a running Docker engine: the integration and end-to-end
-tests start PostgreSQL, Redis and MongoDB in containers, the image build uses Docker, and the image
-scan, the Terraform checks, the link check and the secret scan run in containers pinned to a
-version. The Terraform validation also needs network access, because it downloads the AWS provider.
+script needs the following:
+
+- **Node.js**: with `npm ci` done.
+- **uv**: uv installs Python 3.14 and the Python packages in the versions in `ml/uv.lock`. When the
+  lock file does not match `ml/pyproject.toml`, uv stops.
+- **A running Docker engine**: the following checks use Docker.
+  - The integration and end-to-end tests: they start PostgreSQL, Redis and MongoDB in containers.
+  - The container image build
+  - The container image scan, the Terraform checks, the link check and the secret scan: they run in
+    containers pinned to a version.
+- **Network access**: uv downloads the Python packages, and the Terraform validation downloads the
+  AWS provider.
 
 ```bash
 bash scripts/check.sh
@@ -280,6 +344,10 @@ The script runs the following checks in this order.
 | Unit, integration and end-to-end tests with line coverage | Vitest, Testcontainers, Supertest | `services/api`, fails below 80% line coverage |
 | Container image build | Docker | `services/api/Dockerfile` |
 | Container image scan | Trivy | The API image; fails on high or critical findings that have a fixed version |
+| Python formatting | `ruff format --check` | `ml` |
+| Python lint | `ruff check` | `ml` |
+| Python type check | mypy, strict mode | `ml` |
+| Python tests with line coverage | pytest, pytest-cov | `ml`, fails below 80% line coverage |
 | Terraform formatting | `terraform fmt` | `infra/` |
 | Terraform validation | `terraform validate` | Each layer in `infra/aws/`, without connecting to its state bucket |
 | Terraform lint | TFLint, with its recommended Terraform rules | `infra/` |
@@ -304,10 +372,19 @@ npm run test:integration --workspace services/api  # integration tests
 npm run test:e2e --workspace services/api          # end-to-end tests
 ```
 
+The Python tests are in `ml/tests`. They build a small synthetic zip in the published OULAD file
+format, so they download nothing, and the contract tests read the files in `contracts/risk-model/`.
+The following command runs the Python tests alone, without the coverage check.
+
+```bash
+uv run --directory ml pytest --no-cov
+```
+
 CI runs as the GitHub Actions workflow `.github/workflows/ci.yml`. The workflow runs when a pull
 request is opened or gets new commits, and on every push to the `main` branch. It checks out the
-full git history for the secret scan, sets up Node.js from `.nvmrc`, runs `npm ci` and then runs
-`bash scripts/check.sh`. A PC and CI therefore run the same checks in the same order.
+full git history for the secret scan, sets up Node.js from `.nvmrc`, runs `npm ci`, sets up the uv
+version that `ml/pyproject.toml` names, and then runs `bash scripts/check.sh`. A PC and CI therefore
+run the same checks in the same order.
 
 On a push to `main`, a second job, the publishing job, runs after the checks pass. The publishing
 job builds the API image, runs the same image scan on it, and pushes it to ECR tagged with the full
@@ -321,23 +398,49 @@ nothing.
 
 ## Acknowledgements
 
-This project is built on open-source software. Thanks to the people who make and maintain these
-projects:
+### Open-source software
 
-- The service: Node.js, NestJS with Express, Drizzle ORM, node-postgres, class-validator,
+This project is built on the following open-source software. Thanks to the people who make and
+maintain each project.
+
+- **The service**: Node.js, NestJS with Express, Drizzle ORM, node-postgres, class-validator,
   class-transformer, RxJS, BullMQ, ioredis, the MongoDB Node.js Driver, Ajv, ajv-formats,
-  PostgreSQL, Redis® Open Source 8.12 and MongoDB® Community Server 9.0 (both unmodified, from
-  their official container images).
-- Tests and checks: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,
-  Prettier, markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee and TFLint.
-- Containers and deployment: Docker Compose, Terraform, the Terraform AWS provider, and the GitHub
-  Actions `aws-actions/configure-aws-credentials` and `aws-actions/amazon-ecr-login`.
+  PostgreSQL, Redis® Open Source 8.12 and MongoDB® Community Server 9.0 (both servers unmodified,
+  from their official container images)
+- **Risk model training**: Python, uv, scikit-learn, pandas, NumPy, Apache Arrow (PyArrow) and
+  python-dotenv
+- **Tests and checks**: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,
+  Prettier, markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee, TFLint, Ruff, mypy,
+  pandas-stubs, pytest, pytest-cov and jsonschema
+- **Containers and deployment**: Docker Compose, Terraform, the Terraform AWS provider, and the
+  GitHub Actions `aws-actions/configure-aws-credentials`, `aws-actions/amazon-ecr-login` and
+  `astral-sh/setup-uv`
 
-Terraform is a trademark of HashiCorp. Amazon Web Services and AWS are trademarks of Amazon.com,
-Inc. or its affiliates. MongoDB is a registered trademark of MongoDB, Inc. Redis is a registered
-trademark of Redis Ltd. Any rights therein are reserved to Redis Ltd. Other names are trademarks of
-their respective owners. This project is not affiliated with, sponsored by or endorsed by any
-company or project named in this README.
+### Dataset
+
+The risk model is trained on the Open University Learning Analytics Dataset (OULAD) by Jakub
+Kuzilek, Martin Hlosta and Zdenek Zdrahal.
+
+- **Publication**: The dataset is published in the UCI Machine Learning Repository
+  (<https://doi.org/10.24432/C5KK69>) under the
+  [Creative Commons Attribution 4.0 International License](https://creativecommons.org/licenses/by/4.0/).
+- **Description**: Kuzilek, J., Hlosta, M. and Zdrahal, Z., "Open University Learning Analytics
+  dataset", Scientific Data 4, 170171 (2017), <https://doi.org/10.1038/sdata.2017.171>
+
+This repository does not contain the dataset. Instead, the `ingest` command downloads it and
+converts its tables from CSV to Parquet, and the `train` command computes the training features from
+those tables.
+
+### Trademarks
+
+- Amazon Web Services and AWS are trademarks of Amazon.com, Inc. or its affiliates.
+- MongoDB is a registered trademark of MongoDB, Inc.
+- Python is a registered trademark of the Python Software Foundation.
+- Redis is a registered trademark of Redis Ltd. Any rights therein are reserved to Redis Ltd.
+- Terraform is a trademark of HashiCorp.
+
+Other names are trademarks of their respective owners. This project is not affiliated with,
+sponsored by or endorsed by any company or project named in this README.
 
 ## License
 
