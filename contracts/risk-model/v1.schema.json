@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:learning-early-warning:contract:risk-model:v1",
+  "title": "Risk model file, version 1",
+  "description": "One trained risk model, a logistic regression, as the training step writes it to models/risk/<modelVersion>/model.json and the model service reads it. The risk score is 1 / (1 + exp(-z)), where z is the intercept plus, for each feature, coefficient * (transformed value - mean) / scale, and the transformed value is log1p(value) or the value itself.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "features",
+    "intercept",
+    "modelVersion",
+    "schemaVersion",
+    "trainedAt",
+    "trainer",
+    "trainingData"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "description": "Version of this contract.",
+      "const": 1
+    },
+    "modelVersion": {
+      "description": "Name of this model version. A model version is never overwritten.",
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$"
+    },
+    "trainedAt": {
+      "description": "When the model was trained, as an RFC 3339 date and time with a time zone offset.",
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "trainingData": {
+      "description": "The data that trained the model.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["courseRuns", "rawSha256"],
+      "properties": {
+        "rawSha256": {
+          "description": "SHA-256 hash of the raw OULAD zip, in lowercase hexadecimal.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "courseRuns": {
+          "description": "The OULAD course runs whose examples trained the model.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["codeModule", "codePresentation"],
+            "properties": {
+              "codeModule": {
+                "description": "OULAD course code, such as AAA.",
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "codePresentation": {
+                "description": "OULAD presentation code: the start year and B (February) or J (October), such as 2013J.",
+                "type": "string",
+                "pattern": "^[0-9]{4}[BJ]$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "features": {
+      "description": "The five features in this order. The model service computes each feature for a learner on the day of prediction.",
+      "type": "array",
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/feature",
+          "properties": { "name": { "const": "days_since_start" } }
+        },
+        {
+          "$ref": "#/$defs/feature",
+          "properties": { "name": { "const": "click_count_total" } }
+        },
+        {
+          "$ref": "#/$defs/feature",
+          "properties": { "name": { "const": "active_day_count" } }
+        },
+        {
+          "$ref": "#/$defs/feature",
+          "properties": { "name": { "const": "click_count_last_7_days" } }
+        },
+        {
+          "$ref": "#/$defs/feature",
+          "properties": { "name": { "const": "days_since_last_activity" } }
+        }
+      ],
+      "minItems": 5,
+      "items": false
+    },
+    "intercept": {
+      "description": "Intercept of the logistic regression: z when every transformed feature value equals its mean.",
+      "type": "number"
+    },
+    "trainer": {
+      "description": "The library that trained the model.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": {
+          "description": "Library name, such as scikit-learn.",
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "description": "Library version, such as 1.10.0.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  "$defs": {
+    "feature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coefficient", "mean", "name", "scale", "transform"],
+      "properties": {
+        "name": {
+          "description": "Feature name.",
+          "type": "string"
+        },
+        "transform": {
+          "description": "Applied to the value before standardization: log1p is the natural logarithm of one plus the value; none keeps the value.",
+          "enum": ["log1p", "none"]
+        },
+        "mean": {
+          "description": "Mean of the transformed value over the training examples.",
+          "type": "number"
+        },
+        "scale": {
+          "description": "Standard deviation of the transformed value over the training examples.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "coefficient": {
+          "description": "Coefficient of the standardized value.",
+          "type": "number"
+        }
+      }
+    }
+  }
+}
