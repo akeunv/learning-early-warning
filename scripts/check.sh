@@ -3,10 +3,12 @@
 #
 # Purpose:    one local command that matches the CI result before a push.
 # Parameters: none. Run from any directory; the script moves to the repository root.
-# Requires:   Node.js (version in .nvmrc) with `npm ci` done; a running Docker engine
-#             (integration and e2e tests start PostgreSQL through Testcontainers, and the
-#             image build, Terraform, TFLint, Trivy, lychee and gitleaks run in containers);
-#             network access for the Terraform providers; and git history
+# Requires:   Node.js (version in .nvmrc) with `npm ci` done; uv (version in
+#             ml/pyproject.toml), which downloads Python 3.14 if it is missing; a running
+#             Docker engine (integration and e2e tests start PostgreSQL through
+#             Testcontainers, and the image build, Terraform, TFLint, Trivy, lychee and
+#             gitleaks run in containers); network access for the Terraform providers and
+#             the Python packages; and git history
 #             (gitleaks scans all commits; CI checks out with full depth).
 # Example:    bash scripts/check.sh
 #
@@ -50,6 +52,20 @@ docker build --file services/api/Dockerfile --tag "$API_IMAGE" .
 step "Container image scan (trivy): services/api"
 bash scripts/scan-image.sh "$API_IMAGE"
 
+# uv installs the versions in ml/uv.lock and stops if the lock file does not
+# match ml/pyproject.toml (--locked).
+step "Python format (ruff format --check): ml"
+uv run --locked --directory ml ruff format --check
+
+step "Python lint (ruff check): ml"
+uv run --locked --directory ml ruff check
+
+step "Python type check (mypy, strict): ml"
+uv run --locked --directory ml mypy
+
+step "Python tests with line coverage (pytest): ml"
+uv run --locked --directory ml pytest
+
 step "Terraform format (terraform fmt -check): infra"
 docker run --rm -v "$docker_mount:/repo:ro" -w /repo "$TERRAFORM_IMAGE" \
   fmt -check -recursive -diff infra
@@ -82,7 +98,7 @@ npx markdownlint-cli2
 step "Internal link check (lychee --offline)"
 docker run --rm -v "$docker_mount:/repo" -w /repo "$LYCHEE_IMAGE" \
   --offline --no-progress --include-fragments \
-  --exclude-path node_modules --exclude-path services/api/node_modules \
+  --exclude-path node_modules --exclude-path services/api/node_modules --exclude-path ml/.venv \
   './**/*.md'
 
 step "Secret scan (gitleaks): working tree and git history"

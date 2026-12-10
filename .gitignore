@@ -4,6 +4,20 @@ dist/
 coverage/
 *.tsbuildinfo
 
+# Python: virtual environment and tool caches
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+
+# Object storage folder for the ML data and models (OBJECT_STORAGE_DIR)
+/data/
+
 # Local settings and secrets (commit only *.example files)
 .env
 .env.*
@@ -22,5 +36,7 @@ backend.hcl
 # Logs and editor files
 *.log
 .DS_Store
+Thumbs.db
+desktop.ini
 .vscode/
 .idea/

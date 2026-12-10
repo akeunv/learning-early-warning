@@ -9,10 +9,6 @@
     "MD024": { "siblings_only": true },
   },
   "globs": ["**/*.md"],
-  "ignores": [
-    "node_modules/**",
-    "**/node_modules/**",
-    "**/dist/**",
-    "**/coverage/**",
-  ],
+  // Skip the files that git ignores, such as installed packages and tool caches.
+  "gitignore": true,
 }

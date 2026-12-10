@@ -1,0 +1,59 @@
+[project]
+name = "learning-early-warning-ml"
+version = "0.1.0"
+description = "Ingests OULAD and trains the learner risk model."
+license = "MIT"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+  "numpy>=2.5.5",
+  "pandas>=3.1.2",
+  "pyarrow>=26.0.1",
+  "python-dotenv>=1.2.4",
+  "scikit-learn>=1.10.0",
+]
+
+[project.scripts]
+early-warning-ml = "learning_early_warning_ml.cli:main"
+
+[dependency-groups]
+dev = [
+  "jsonschema>=4.26.0",
+  "mypy>=2.4.1",
+  "pandas-stubs>=3.1.2.261202",
+  "pytest>=9.2.0",
+  "pytest-cov>=7.1.0",
+  "ruff>=0.17.6",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = "==0.13.13"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "N", "PT", "RUF"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+# These libraries ship no type information.
+[[tool.mypy.overrides]]
+module = ["jsonschema.*", "pyarrow.*", "sklearn.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--strict-markers", "--cov", "--cov-report=term-missing"]
+
+[tool.coverage.run]
+source = ["learning_early_warning_ml"]
+
+[tool.coverage.report]
+fail_under = 80
