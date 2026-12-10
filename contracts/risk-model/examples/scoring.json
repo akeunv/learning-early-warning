@@ -1,0 +1,114 @@
+{
+  "description": "Example model, feature values and the expected risk score of each. The expected scores were computed with 50-digit decimal arithmetic. The training step and the model service each compute these scores in their tests and must match every expected score within the tolerance.",
+  "tolerance": 1e-9,
+  "model": {
+    "schemaVersion": 1,
+    "modelVersion": "2026-12-10.1",
+    "trainedAt": "2026-12-10T12:00:00Z",
+    "trainingData": {
+      "rawSha256": "f2ed1902616c1fe8d2824d872c0b7d2d72be435bf0124d077044fe4be2c6d3e4",
+      "courseRuns": [
+        {
+          "codeModule": "AAA",
+          "codePresentation": "2013J"
+        },
+        {
+          "codeModule": "BBB",
+          "codePresentation": "2013B"
+        },
+        {
+          "codeModule": "BBB",
+          "codePresentation": "2014B"
+        }
+      ]
+    },
+    "features": [
+      {
+        "name": "days_since_start",
+        "transform": "none",
+        "mean": 38.5,
+        "scale": 20.15,
+        "coefficient": 0.12
+      },
+      {
+        "name": "click_count_total",
+        "transform": "log1p",
+        "mean": 5.2,
+        "scale": 1.6,
+        "coefficient": -0.85
+      },
+      {
+        "name": "active_day_count",
+        "transform": "log1p",
+        "mean": 2.4,
+        "scale": 0.9,
+        "coefficient": -0.4
+      },
+      {
+        "name": "click_count_last_7_days",
+        "transform": "log1p",
+        "mean": 3.1,
+        "scale": 1.8,
+        "coefficient": -0.55
+      },
+      {
+        "name": "days_since_last_activity",
+        "transform": "none",
+        "mean": 6.5,
+        "scale": 9.25,
+        "coefficient": 0.95
+      }
+    ],
+    "intercept": -0.3,
+    "trainer": {
+      "name": "scikit-learn",
+      "version": "1.10.0"
+    }
+  },
+  "cases": [
+    {
+      "name": "no activity by day 7",
+      "features": {
+        "days_since_start": 7,
+        "click_count_total": 0,
+        "active_day_count": 0,
+        "click_count_last_7_days": 0,
+        "days_since_last_activity": 7
+      },
+      "expectedRiskScore": 0.9871331054241396
+    },
+    {
+      "name": "steady activity on day 35",
+      "features": {
+        "days_since_start": 35,
+        "click_count_total": 820,
+        "active_day_count": 24,
+        "click_count_last_7_days": 140,
+        "days_since_last_activity": 1
+      },
+      "expectedRiskScore": 0.06805119421961218
+    },
+    {
+      "name": "inactive for weeks on day 70",
+      "features": {
+        "days_since_start": 70,
+        "click_count_total": 15,
+        "active_day_count": 3,
+        "click_count_last_7_days": 0,
+        "days_since_last_activity": 52
+      },
+      "expectedRiskScore": 0.9992888290720401
+    },
+    {
+      "name": "very active on day 14",
+      "features": {
+        "days_since_start": 14,
+        "click_count_total": 25000,
+        "active_day_count": 14,
+        "click_count_last_7_days": 9000,
+        "days_since_last_activity": 0
+      },
+      "expectedRiskScore": 0.0033262849350416575
+    }
+  ]
+}

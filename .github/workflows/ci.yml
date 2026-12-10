@@ -35,6 +35,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Set up uv from ml/pyproject.toml
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: ml/pyproject.toml
+          cache-dependency-glob: ml/uv.lock
+
       - name: Run all checks
         run: bash scripts/check.sh
 

@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "modelVersion": "2026-12-10.1",
+  "trainedAt": "2026-12-10T12:00:00Z",
+  "trainingData": {
+    "rawSha256": "f2ed1902616c1fe8d2824d872c0b7d2d72be435bf0124d077044fe4be2c6d3e4",
+    "courseRuns": [
+      {
+        "codeModule": "AAA",
+        "codePresentation": "2013J"
+      },
+      {
+        "codeModule": "BBB",
+        "codePresentation": "2013B"
+      },
+      {
+        "codeModule": "BBB",
+        "codePresentation": "2014B"
+      }
+    ]
+  },
+  "features": [
+    {
+      "name": "days_since_start",
+      "transform": "none",
+      "mean": 38.5,
+      "scale": 0,
+      "coefficient": 0.12
+    },
+    {
+      "name": "click_count_total",
+      "transform": "log1p",
+      "mean": 5.2,
+      "scale": 1.6,
+      "coefficient": -0.85
+    },
+    {
+      "name": "active_day_count",
+      "transform": "log1p",
+      "mean": 2.4,
+      "scale": 0.9,
+      "coefficient": -0.4
+    },
+    {
+      "name": "click_count_last_7_days",
+      "transform": "log1p",
+      "mean": 3.1,
+      "scale": 1.8,
+      "coefficient": -0.55
+    },
+    {
+      "name": "days_since_last_activity",
+      "transform": "none",
+      "mean": 6.5,
+      "scale": 9.25,
+      "coefficient": 0.95
+    }
+  ],
+  "intercept": -0.3,
+  "trainer": {
+    "name": "scikit-learn",
+    "version": "1.10.0"
+  }
+}

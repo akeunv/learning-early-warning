@@ -4,14 +4,59 @@
 
 Learning Early Warning은 온라인 강좌의 튜터가 도움이 필요할 수 있는 학습자를 일찍 알아차리도록 돕는
 백엔드 서비스입니다. 이 서비스는 개발 중입니다. 지금 단계의 API는 학습자용 엔드포인트와 헬스
-체크를 제공하고 학습 이벤트를 받으며, 작업자가 그 이벤트를 저장하고 밤마다 집계합니다. 아래의 각
-절은 그 절이 다루는 부분을 만들 때 씁니다.
+체크를 제공하고 학습 이벤트를 받으며, 작업자가 그 이벤트를 저장하고 밤마다 집계합니다. 학습 명령은
+공개 데이터셋으로 위험 모델을 학습합니다. 아래의 각 절은 그 절이 다루는 부분을 만들 때 씁니다.
 
 교육과 포트폴리오 목적의 개인 프로젝트이며, 서비스 안의 학습자와 활동은 합성 데이터입니다.
 
 ## 구성도
 
 ## 컴포넌트
+
+### 위험 모델 학습
+
+위험 모델은 학습자마다 0에서 1 사이의 위험 점수를 냅니다. 점수가 높을수록 그 학습자가 개설에서
+철회하거나 낙제할 가능성이 큽니다. `ml/`의 학습 명령 `early-warning-ml`이 데이터를 준비하고 이
+모델을 학습합니다. 이 명령은 데이터를 준비하거나 모델을 학습할 때 PC에서 실행하는 Python
+프로그램이며, 서비스의 docker compose 스택과 따로 실행합니다.
+
+학습 명령은 파일을 객체 저장소(예: 로컬 폴더)에 둡니다. 기본 객체 저장소는 저장소 루트의 `data`
+폴더이고, git은 이 폴더를 무시합니다. 환경 변수나 저장소 루트의 `.env`에 `OBJECT_STORAGE_DIR`를
+설정하면 그 폴더를 씁니다. 상대 경로는 저장소 루트를 기준으로 합니다.
+
+```bash
+uv run --directory ml early-warning-ml ingest --source oulad
+uv run --directory ml early-warning-ml train --model-version 2026-12-10.1
+```
+
+`ingest` 명령은 OULAD(Open University Learning Analytics Dataset) zip을 내려받아 SHA-256 해시를
+이름으로 저장하고, 내려받은 URL, 해시, 크기, 시각을 매니페스트(manifest) 파일
+`raw/oulad/manifest.json`에 적습니다. 그다음 zip 안의 표 7개를 각각 Parquet 파일로 바꿉니다
+([ADR 0018](docs/adr/0018-oulad-ingestion.ko.md)). 저장한 zip의 해시가 매니페스트의 해시와 같고
+Parquet 파일이 모두 있으면, 다시 실행해도 내려받거나 바꾸지 않습니다.
+
+`train` 명령은 다음 순서로 위험 모델을 학습합니다. 자세한 내용은
+[ADR 0019](docs/adr/0019-risk-model-training.ko.md)에 있습니다.
+
+1. **표본 만들기**: 주간 스냅샷(snapshot)의 기준일, 곧 개설 시작 뒤 7일, 14일, …, 70일마다
+   학습자별로 표본을 하나씩 만듭니다.
+   - 특성 5개: 기준일 자체와, 기준일 전까지의 클릭으로 계산한 값 4개
+   - 결과: 학습자가 그 개설에서 철회했거나 낙제했는지
+2. **학습과 평가**: 2013년 2월과 10월, 2014년 2월에 시작한 개설(2013B, 2013J, 2014B)의 표본으로
+   scikit-learn의 로지스틱 회귀(logistic regression)를 학습하고, 2014년 10월에 시작한 개설(2014J)의
+   표본으로 평가합니다.
+3. **저장**: 모델 파일 `model.json`과 평가 결과 `metrics.json`을 객체 저장소의
+   `models/risk/<모델 버전>/`에 씁니다. 그 모델 버전이 이미 있으면 덮어쓰지 않고 오류로 멈춥니다.
+
+모델 파일에는 특성마다의 변환, 평균, 표준편차, 계수와 절편이 들어 있습니다. 이 파일의 형식은 학습과,
+이 파일로 점수를 계산하는 프로그램 사이의 계약입니다. 계약은 `contracts/risk-model/`에
+있으며([ADR 0020](docs/adr/0020-risk-model-contract.ko.md)), 다음 파일을 담고 있습니다.
+
+- 모델 파일의 JSON Schema
+- 맞는 예시와 틀린 예시 모델 파일
+- 예시 입력과 그 기대 점수
+
+학습 쪽 테스트는 모델 파일로 계산한 점수가 학습한 scikit-learn 모델의 점수와 같은지 확인합니다.
 
 ## 설계 결정
 
@@ -33,6 +78,10 @@ Learning Early Warning은 온라인 강좌의 튜터가 도움이 필요할 수 
 - [ADR 0014: 학습 이벤트 계약 - Ajv로 검사하는 JSON Schema 파일](docs/adr/0014-learning-event-contract.ko.md)
 - [ADR 0015: 야간 집계 - UTC 하루를 다시 계산해 트랜잭션 하나로 바꿈](docs/adr/0015-nightly-aggregation.ko.md)
 - [ADR 0016: 작업자 프로세스 - API 이미지를 별도 프로세스로 실행](docs/adr/0016-worker-process.ko.md)
+- [ADR 0017: ML(Machine Learning) 개발 도구 - uv와 잠금 파일을 쓰는 Python 3.14](docs/adr/0017-ml-toolchain.ko.md)
+- [ADR 0018: OULAD 적재 - 해시 이름의 원본 zip과 표마다 하나의 Parquet 파일](docs/adr/0018-oulad-ingestion.ko.md)
+- [ADR 0019: 위험 모델 학습 - 주간 스냅샷과, 결과로서의 철회 또는 낙제](docs/adr/0019-risk-model-training.ko.md)
+- [ADR 0020: 위험 모델 계약 - JSON Schema로 검사하는 계수 JSON 파일](docs/adr/0020-risk-model-contract.ko.md)
 
 ## 빌드와 실행
 
@@ -253,10 +302,17 @@ terraform destroy -var image_tag=<tag>      # 실행 층 지우기
 ## 테스트와 CI
 
 `scripts/check.sh`는 모든 검사를 정해진 순서로 실행하고, 실패한 검사가 나오면 그 자리에서 멈춥니다.
-이 스크립트를 실행하려면 `npm ci`를 마친 Node.js와 실행 중인 Docker 엔진이 필요합니다. 통합
-테스트와 E2E 테스트가 PostgreSQL, Redis, MongoDB를 컨테이너로 띄우고, 이미지 빌드가 Docker를
-쓰며, 이미지 스캔, Terraform 검사, 링크 검사, 비밀 스캔이 버전을 고정한 컨테이너에서 실행되기
-때문입니다. Terraform 검증은 AWS provider를 내려받으므로 네트워크 연결도 필요합니다.
+이 스크립트를 실행하려면 다음이 필요합니다.
+
+- **Node.js**: `npm ci`를 마친 상태여야 합니다.
+- **uv**: uv는 Python 3.14와 Python 패키지를 `ml/uv.lock`에 적힌 버전대로 설치합니다. 잠금 파일이
+  `ml/pyproject.toml`과 맞지 않으면 uv가 멈춥니다.
+- **실행 중인 Docker 엔진**: 다음 검사가 Docker를 씁니다.
+  - 통합 테스트와 E2E 테스트: PostgreSQL, Redis, MongoDB를 컨테이너로 띄웁니다.
+  - 컨테이너 이미지 빌드
+  - 컨테이너 이미지 스캔, Terraform 검사, 링크 검사, 비밀 스캔: 버전을 고정한 컨테이너에서
+    실행합니다.
+- **네트워크 연결**: uv가 Python 패키지를 내려받고, Terraform 검증이 AWS provider를 내려받습니다.
 
 ```bash
 bash scripts/check.sh
@@ -272,6 +328,10 @@ bash scripts/check.sh
 | 단위 테스트, 통합 테스트, E2E 테스트와 라인 커버리지 | Vitest, Testcontainers, Supertest | `services/api`, 라인 커버리지가 80% 미만이면 실패 |
 | 컨테이너 이미지 빌드 | Docker | `services/api/Dockerfile` |
 | 컨테이너 이미지 스캔 | Trivy | API 이미지. 수정 버전이 나온 높음, 치명 심각도의 취약점이 있으면 실패 |
+| Python 서식 | `ruff format --check` | `ml` |
+| Python 린트 | `ruff check` | `ml` |
+| Python 타입 검사 | mypy (strict 모드) | `ml` |
+| Python 테스트와 라인 커버리지 | pytest, pytest-cov | `ml`, 라인 커버리지가 80% 미만이면 실패 |
 | Terraform 서식 | `terraform fmt` | `infra/` |
 | Terraform 검증 | `terraform validate` | `infra/aws/`의 층마다, 상태 버킷에 연결하지 않고 |
 | Terraform 린트 | TFLint (권장 Terraform 규칙) | `infra/` |
@@ -296,10 +356,19 @@ npm run test:integration --workspace services/api  # 통합 테스트
 npm run test:e2e --workspace services/api          # E2E 테스트
 ```
 
+Python 테스트는 `ml/tests`에 있습니다. 이 테스트는 OULAD가 배포하는 파일 형식대로 작은 합성 zip을
+만들어 쓰므로 아무것도 내려받지 않고, 계약 테스트는 `contracts/risk-model/`의 파일을 읽습니다. 다음
+명령은 커버리지 검사 없이 Python 테스트만 실행합니다.
+
+```bash
+uv run --directory ml pytest --no-cov
+```
+
 CI는 GitHub Actions 워크플로 `.github/workflows/ci.yml`로 실행합니다. 이 워크플로는 풀 리퀘스트가
 열리거나 새 커밋을 받을 때와, `main` 브랜치에 푸시할 때마다 실행됩니다. 워크플로는 비밀 스캔을 위해
-git 기록 전체를 받아 오고, `.nvmrc`대로 Node.js를 설치하고, `npm ci`를 실행한 뒤
-`bash scripts/check.sh`를 실행합니다. 그래서 PC와 CI는 같은 검사를 같은 순서로 실행합니다.
+git 기록 전체를 받아 오고, `.nvmrc`대로 Node.js를 설치하고, `npm ci`를 실행하고,
+`ml/pyproject.toml`이 정한 버전의 uv를 설치한 뒤 `bash scripts/check.sh`를 실행합니다. 그래서 PC와
+CI는 같은 검사를 같은 순서로 실행합니다.
 
 `main`에 푸시하면 검사가 통과한 뒤 두 번째 잡인 게시 잡이 실행됩니다. 게시 잡은 API 이미지를
 빌드하고, 그 이미지에 같은 이미지 스캔을 실행한 뒤, 커밋 SHA 전체를 태그로 붙여 ECR에
@@ -312,23 +381,46 @@ git 기록 전체를 받아 오고, `.nvmrc`대로 Node.js를 설치하고, `npm
 
 ## 감사의 글
 
-이 프로젝트는 오픈 소스 소프트웨어 위에 만들어졌습니다. 다음 프로젝트를 만들고 관리하는 분들께
+### 오픈 소스 소프트웨어
+
+이 프로젝트는 다음 오픈 소스 소프트웨어 위에 만들어졌습니다. 각 프로젝트를 만들고 관리하는 분들께
 감사드립니다.
 
-- 서비스: Node.js, NestJS와 Express, Drizzle ORM, node-postgres, class-validator, class-transformer,
-  RxJS, BullMQ, ioredis, MongoDB Node.js Driver, Ajv, ajv-formats, PostgreSQL,
+- **서비스**: Node.js, NestJS와 Express, Drizzle ORM, node-postgres, class-validator,
+  class-transformer, RxJS, BullMQ, ioredis, MongoDB Node.js Driver, Ajv, ajv-formats, PostgreSQL,
   Redis® Open Source 8.12, MongoDB® Community Server 9.0 (두 서버는 공식 컨테이너 이미지를 고치지
-  않고 씀).
-- 테스트와 검사: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint, Prettier,
-  markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee, TFLint.
-- 컨테이너와 배포: Docker Compose, Terraform, Terraform AWS provider, GitHub Actions의
-  `aws-actions/configure-aws-credentials`와 `aws-actions/amazon-ecr-login`.
+  않고 씁니다)
+- **위험 모델 학습**: Python, uv, scikit-learn, pandas, NumPy, Apache Arrow (PyArrow), python-dotenv
+- **테스트와 검사**: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,
+  Prettier, markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee, TFLint, Ruff, mypy,
+  pandas-stubs, pytest, pytest-cov, jsonschema
+- **컨테이너와 배포**: Docker Compose, Terraform, Terraform AWS provider, GitHub Actions의
+  `aws-actions/configure-aws-credentials`, `aws-actions/amazon-ecr-login`, `astral-sh/setup-uv`
 
-Terraform은 HashiCorp의 상표입니다. Amazon Web Services와 AWS는 Amazon.com, Inc. 또는 그 계열사의
-상표입니다. MongoDB는 MongoDB, Inc.의 등록 상표입니다. Redis는 Redis Ltd.의 등록 상표이며, 그에
-관한 모든 권리는 Redis Ltd.에 있습니다. 그 밖의 이름은 각 소유자의 상표입니다. 이 프로젝트는
-이 README에 나오는 어떤 회사나 프로젝트와도 제휴 관계가 없으며, 그 회사나 프로젝트의 후원이나 보증을
-받지 않습니다.
+### 데이터셋
+
+위험 모델은 Jakub Kuzilek, Martin Hlosta, Zdenek Zdrahal이 만든 OULAD(Open University Learning
+Analytics Dataset)로 학습합니다.
+
+- **공개**: UCI Machine Learning Repository(<https://doi.org/10.24432/C5KK69>)에
+  [Creative Commons 저작자표시 4.0 국제 라이선스](https://creativecommons.org/licenses/by/4.0/deed.ko)로
+  공개되어 있습니다.
+- **설명**: Kuzilek, J., Hlosta, M., Zdrahal, Z., "Open University Learning Analytics dataset",
+  Scientific Data 4, 170171 (2017), <https://doi.org/10.1038/sdata.2017.171>
+
+이 저장소에는 데이터셋이 들어 있지 않습니다. 대신 `ingest` 명령이 데이터셋을 내려받아 표를 CSV에서
+Parquet로 바꾸고, `train` 명령이 그 표로 학습 특성을 계산합니다.
+
+### 상표
+
+- **Amazon Web Services, AWS**: Amazon.com, Inc. 또는 그 계열사의 상표입니다.
+- **MongoDB**: MongoDB, Inc.의 등록 상표입니다.
+- **Python**: Python Software Foundation의 등록 상표입니다.
+- **Redis**: Redis Ltd.의 등록 상표이며, 그에 관한 모든 권리는 Redis Ltd.에 있습니다.
+- **Terraform**: HashiCorp의 상표입니다.
+
+그 밖의 이름은 각 소유자의 상표입니다. 이 프로젝트는 이 README에 나오는 어떤 회사나 프로젝트와도
+제휴 관계가 없으며, 그 회사나 프로젝트의 후원이나 보증을 받지 않습니다.
 
 ## 라이선스
 
