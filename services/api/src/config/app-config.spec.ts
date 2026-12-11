@@ -4,8 +4,10 @@ import { join } from 'node:path';
 import {
   loadAppConfig,
   loadDatabaseUrl,
+  loadModelServiceConfig,
   loadWorkerConfig,
   parseAppConfig,
+  parseModelServiceConfig,
   parseWorkerConfig,
 } from './app-config.js';
 
@@ -129,6 +131,66 @@ describe('parseWorkerConfig', () => {
   });
 });
 
+describe('parseModelServiceConfig', () => {
+  const OBJECT_STORAGE_DIR = '/data';
+  const RISK_MODEL_VERSION = '2026-12-10.1';
+
+  it('reads the four settings and ignores REDIS_URL', () => {
+    expect(
+      parseModelServiceConfig({
+        PORT: '4001',
+        DATABASE_URL,
+        REDIS_URL,
+        OBJECT_STORAGE_DIR,
+        RISK_MODEL_VERSION,
+      }),
+    ).toEqual({
+      port: 4001,
+      databaseUrl: DATABASE_URL,
+      objectStorageDir: OBJECT_STORAGE_DIR,
+      riskModelVersion: RISK_MODEL_VERSION,
+    });
+  });
+
+  it('uses port 3001 when PORT is not set', () => {
+    expect(
+      parseModelServiceConfig({
+        DATABASE_URL,
+        OBJECT_STORAGE_DIR,
+        RISK_MODEL_VERSION,
+      }).port,
+    ).toBe(3001);
+  });
+
+  it.each(['OBJECT_STORAGE_DIR', 'RISK_MODEL_VERSION', 'DATABASE_URL'])(
+    'rejects a missing %s',
+    (name) => {
+      const environment: Record<string, string> = {
+        DATABASE_URL,
+        OBJECT_STORAGE_DIR,
+        RISK_MODEL_VERSION,
+      };
+      environment[name] = '';
+      expect(() => parseModelServiceConfig(environment)).toThrow(
+        `${name} is required.`,
+      );
+    },
+  );
+
+  it.each(['2026-12-10.', 'Upper', '../2026-12-10.1', 'a/b', '-start'])(
+    'rejects RISK_MODEL_VERSION=%j, which is not a model version name',
+    (version) => {
+      expect(() =>
+        parseModelServiceConfig({
+          DATABASE_URL,
+          OBJECT_STORAGE_DIR,
+          RISK_MODEL_VERSION: version,
+        }),
+      ).toThrow(/RISK_MODEL_VERSION must be a model version name/);
+    },
+  );
+});
+
 describe('loadAppConfig', () => {
   const ENV_FILE = `PORT=4000\nDATABASE_URL=${DATABASE_URL}\nREDIS_URL=${REDIS_URL}\n`;
   let directory: string;
@@ -172,6 +234,23 @@ describe('loadAppConfig', () => {
       port: 3000,
       databaseUrl: DATABASE_URL,
       redisUrl: REDIS_URL,
+    });
+  });
+
+  it('reads the model service settings from the env file and the environment', () => {
+    writeFileSync(
+      envFilePath,
+      `DATABASE_URL=${DATABASE_URL}
+OBJECT_STORAGE_DIR=/data
+`,
+    );
+    expect(
+      loadModelServiceConfig({ RISK_MODEL_VERSION: 'v1' }, envFilePath),
+    ).toEqual({
+      port: 3001,
+      databaseUrl: DATABASE_URL,
+      objectStorageDir: '/data',
+      riskModelVersion: 'v1',
     });
   });
 

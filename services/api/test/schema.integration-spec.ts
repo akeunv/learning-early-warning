@@ -9,6 +9,7 @@ import {
   courseRun,
   enrollment,
   learner,
+  riskPrediction,
 } from '../src/database/schema.js';
 import { createTestDatabase } from './support/test-database.js';
 
@@ -36,7 +37,7 @@ describe('Database schema (integration)', () => {
     await connection.pool.end();
   });
 
-  it('creates the seven domain tables and the two aggregation tables', async () => {
+  it('creates the seven domain tables, the two aggregation tables and the two prediction tables', async () => {
     const result = await connection.database.execute<{ table_name: string }>(
       sql`select table_name from information_schema.tables
           where table_schema = 'public' order by table_name`,
@@ -50,6 +51,8 @@ describe('Database schema (integration)', () => {
       'enrollment',
       'learner',
       'material',
+      'prediction_run',
+      'risk_prediction',
       'submission',
     ]);
   });
@@ -102,5 +105,89 @@ describe('Database schema (integration)', () => {
         }),
       ),
     ).toBe('23503');
+  });
+
+  describe('risk_prediction', () => {
+    const features = {
+      days_since_start: 7,
+      click_count_total: 0,
+      active_day_count: 0,
+      click_count_last_7_days: 0,
+      days_since_last_activity: 7,
+    };
+
+    async function newEnrollment(courseCode: string) {
+      const { database } = connection;
+      const [createdCourse] = await database
+        .insert(course)
+        .values({ code: courseCode })
+        .returning();
+      const [run] = await database
+        .insert(courseRun)
+        .values({
+          courseId: String(createdCourse?.id),
+          code: '2026B',
+          startDate: '2026-02-01',
+          lengthDays: 240,
+        })
+        .returning();
+      const [createdLearner] = await database
+        .insert(learner)
+        .values({})
+        .returning();
+      const [created] = await database
+        .insert(enrollment)
+        .values({
+          learnerId: String(createdLearner?.id),
+          courseRunId: String(run?.id),
+        })
+        .returning();
+      return {
+        enrollmentId: String(created?.id),
+        learnerId: String(createdLearner?.id),
+        courseRunId: String(run?.id),
+      };
+    }
+
+    it('rejects a second prediction for the same enrollment, cutoff date and model version', async () => {
+      const row = {
+        ...(await newEnrollment('C901')),
+        asOfDate: '2026-02-15',
+        modelVersion: 'v1',
+        riskScore: 0.5,
+        features,
+        riskReasons: [],
+      };
+      await connection.database.insert(riskPrediction).values(row);
+
+      expect(
+        await errorCodeOf(
+          connection.database.insert(riskPrediction).values(row),
+        ),
+      ).toBe('23505');
+      await expect(
+        connection.database
+          .insert(riskPrediction)
+          .values({ ...row, modelVersion: 'v2' }),
+      ).resolves.toBeDefined();
+    });
+
+    it.each([-0.01, 1.01])(
+      'rejects a risk score of %d, outside 0 to 1',
+      async (riskScore) => {
+        expect(
+          await errorCodeOf(
+            connection.database.insert(riskPrediction).values({
+              ...(await newEnrollment(`C9${String(riskScore < 0 ? 10 : 11)}`)),
+              asOfDate: '2026-02-15',
+              modelVersion: 'v1',
+              riskScore,
+              features,
+              riskReasons: [],
+            }),
+          ),
+        ).toBe('23514');
+      },
+    );
   });
 });

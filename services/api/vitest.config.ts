@@ -41,12 +41,13 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       include: ['src/**/*.ts'],
-      // main.ts, worker.ts and the command-line entry points only read the environment
-      // and call functions that the tests cover.
+      // main.ts, worker.ts, model-service.ts and the command-line entry points only
+      // read the environment and call functions that the tests cover.
       exclude: [
         'src/**/*.spec.ts',
         'src/main.ts',
         'src/worker.ts',
+        'src/model-service.ts',
         'src/cli/**',
       ],
       thresholds: { lines: 80 },

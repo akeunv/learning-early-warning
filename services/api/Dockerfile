@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-# Image of the API and of the worker (CMD node dist/worker.js). The build context is the repository root, because the npm
-# workspaces share one lock file there.
+# Image of the API, the worker (CMD node dist/worker.js) and the model service (CMD node dist/model-service.js). The build
+# context is the repository root, because the npm workspaces share one lock file there.
 #
 # Example: docker build -f services/api/Dockerfile -t learning-early-warning/api:local .
 #
@@ -33,7 +33,7 @@ RUN npm ci --omit=dev --workspace services/api --ignore-scripts \
   && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY --from=build /app/services/api/dist services/api/dist
 COPY services/api/drizzle services/api/drizzle
-# The API and the worker read the event schema from here at start.
+# The API and the worker read the event schema, and the model service the model schema, from here at start.
 COPY contracts contracts
 WORKDIR /app/services/api
 USER node
