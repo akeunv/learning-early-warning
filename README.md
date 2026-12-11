@@ -66,6 +66,32 @@ from the file. The contract is in `contracts/risk-model/`
 The training tests check that the scores computed from the model file equal the scores of the fitted
 scikit-learn model.
 
+### Model service
+
+The model service computes risk scores with a trained model file and records them in PostgreSQL. It
+is a separate process that runs from the API image, like the worker
+([ADR 0021](docs/adr/0021-model-service-process.md)). At start-up it reads the model version named
+by the setting `RISK_MODEL_VERSION` from the object store and checks the file against the contract
+in `contracts/risk-model/`. When the file is missing or does not match, the service stops with an
+error ([ADR 0024](docs/adr/0024-model-loading-and-rollback.md)). To roll back a model, restart the
+service with the earlier model version and run the prediction again.
+
+A prediction run covers one course run at one cutoff date, from day 7 to day 70 of the course run
+([ADR 0022](docs/adr/0022-prediction-runs.md)). The service picks the learners enrolled on the
+cutoff date and computes the five features of the training step from the activity in
+`daily_activity` before that date, in one SQL query. For each learner it records in
+`risk_prediction` the risk score and the risk reasons: up to two features that raised the score the
+most, with their values ([ADR 0023](docs/adr/0023-risk-predictions-and-reasons.md)). Recorded
+predictions are never changed, so running the same date with the same model version again adds no
+prediction. Each successful run adds one row to `prediction_run`. The service refuses a cutoff date
+after today, and a cutoff date whose day before has no successful nightly aggregation.
+
+The tutor's at-risk learner list is served by the API. It reads the recorded predictions of the
+latest prediction run of a course run, and needs no model file
+([ADR 0026](docs/adr/0026-at-risk-learner-api.md)). The model service counts its prediction runs
+and predictions at `GET /metrics` in the Prometheus text format
+([ADR 0025](docs/adr/0025-model-service-metrics.md)).
+
 ## Design decisions
 
 The design decisions are recorded as architecture decision records (ADRs) in `docs/adr/`.
@@ -90,6 +116,12 @@ The design decisions are recorded as architecture decision records (ADRs) in `do
 - [ADR 0018: OULAD ingestion - the raw zip named by its hash, and one Parquet file per table](docs/adr/0018-oulad-ingestion.md)
 - [ADR 0019: Risk model training - weekly snapshots, with withdrawal or failure as the outcome](docs/adr/0019-risk-model-training.md)
 - [ADR 0020: Risk model contract - a JSON file of coefficients, checked with a JSON Schema](docs/adr/0020-risk-model-contract.md)
+- [ADR 0021: Model service - a separate process from the API image](docs/adr/0021-model-service-process.md)
+- [ADR 0022: Prediction runs - one course run at a cutoff date, from day 7 to day 70](docs/adr/0022-prediction-runs.md)
+- [ADR 0023: Risk prediction records - each learner's risk score and risk reasons](docs/adr/0023-risk-predictions-and-reasons.md)
+- [ADR 0024: Model loading and rollback - the version chosen by a setting, checked at start](docs/adr/0024-model-loading-and-rollback.md)
+- [ADR 0025: Model service metrics - the Prometheus text format at /metrics](docs/adr/0025-model-service-metrics.md)
+- [ADR 0026: At-risk learner API - the highest risk scores of the latest prediction run](docs/adr/0026-at-risk-learner-api.md)
 
 ## Build and run
 
@@ -204,6 +236,50 @@ The API also serves two health check endpoints. `GET /health/live` returns statu
 process runs. `GET /health/ready` returns status 200 when PostgreSQL answers a query and Redis
 answers a command, and status 503 when either does not; the docker compose stack uses this endpoint
 as the API's health check.
+
+The model service starts only with the docker compose profile `model`, and it needs a trained model
+in the `data` folder at the repository root (see [Risk model training](#risk-model-training)). Set
+the model version, such as `2026-12-10.1`, in `RISK_MODEL_VERSION` in `.env`, and then start the
+service. It takes requests on `127.0.0.1:3001`. A prediction needs the nightly aggregation of the
+day before the cutoff date; the synthetic data has no learning events, so the second command
+aggregates that day, with no activity, by hand.
+
+```bash
+docker compose --profile model up --build --detach --wait model         # start the model service
+docker compose exec worker node dist/cli/aggregate.js --date 2026-11-11  # aggregate the day before the cutoff date
+curl -X POST http://127.0.0.1:3001/prediction-runs \
+  -H 'content-type: application/json' \
+  -d '{"courseRunId": "<ID of course run 2026J>", "asOfDate": "2026-11-12"}'  # predict day 42 of 2026J
+```
+
+The model service reads its settings in the same way as the API, and it stops at start-up when a
+value is invalid or the model file cannot be loaded. In the docker compose stack,
+`OBJECT_STORAGE_DIR` is `/data`, where the repository's `data/models` folder is mounted read-only.
+
+| Setting | Default | Value |
+| --- | --- | --- |
+| `PORT` | `3001` | The port that the model service listens on, an integer from 1 to 65535 |
+| `DATABASE_URL` | None, required | A `postgres://` or `postgresql://` connection URL |
+| `OBJECT_STORAGE_DIR` | None, required | The object store folder that holds `models/risk/<model version>/model.json` |
+| `RISK_MODEL_VERSION` | None, required | The model version to load, such as `2026-12-10.1` |
+
+| Model service endpoint | Result |
+| --- | --- |
+| `POST /prediction-runs` | Predicts the learners of the course run `courseRunId` at the cutoff date `asOfDate`, and returns the learner count and the number of new predictions |
+| `GET /health/live` | Status 200 while the process runs |
+| `GET /health/ready` | Status 200 when PostgreSQL answers a query, otherwise 503 |
+| `GET /metrics` | The counts and durations of prediction runs, and the number of predictions, in the Prometheus text format |
+
+`POST /prediction-runs` answers 404 for an unknown course run, 422 for a cutoff date outside day 7
+to day 70 or after today, and 409 when the nightly aggregation of the day before the cutoff date has
+not succeeded. The tutor's list is an endpoint of the API.
+
+| API endpoint | Result |
+| --- | --- |
+| `GET /course-runs/{courseRunId}/at-risk-learners` | The learners of the latest prediction run whose risk score is at least `minRiskScore` (0.5 by default), highest first, at most `limit` of them (50 by default, up to 200), each with the risk score and risk reasons |
+
+When the course run has no prediction yet, the list is empty and its `asOfDate` and `modelVersion`
+are `null`.
 
 ## Deployment on AWS
 
@@ -405,8 +481,8 @@ maintain each project.
 
 - **The service**: Node.js, NestJS with Express, Drizzle ORM, node-postgres, class-validator,
   class-transformer, RxJS, BullMQ, ioredis, the MongoDB Node.js Driver, Ajv, ajv-formats,
-  PostgreSQL, Redis® Open Source 8.12 and MongoDB® Community Server 9.0 (both servers unmodified,
-  from their official container images)
+  prom-client, PostgreSQL, Redis® Open Source 8.12 and MongoDB® Community Server 9.0 (both servers
+  unmodified, from their official container images)
 - **Risk model training**: Python, uv, scikit-learn, pandas, NumPy, Apache Arrow (PyArrow) and
   python-dotenv
 - **Tests and checks**: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,

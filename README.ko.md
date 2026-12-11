@@ -58,6 +58,29 @@ Parquet 파일이 모두 있으면, 다시 실행해도 내려받거나 바꾸�
 
 학습 쪽 테스트는 모델 파일로 계산한 점수가 학습한 scikit-learn 모델의 점수와 같은지 확인합니다.
 
+### 모델 서비스
+
+모델 서비스는 학습한 모델 파일로 위험 점수를 계산해 PostgreSQL에 기록합니다. 작업자처럼 API
+이미지로 실행하는 별도 프로세스입니다([ADR 0021](docs/adr/0021-model-service-process.ko.md)). 시작할
+때 설정 `RISK_MODEL_VERSION`이 가리키는 모델 버전을 객체 저장소에서 읽고, `contracts/risk-model/`의
+계약으로 파일을 검사합니다. 파일이 없거나 계약에 맞지 않으면 오류를 남기고
+멈춥니다([ADR 0024](docs/adr/0024-model-loading-and-rollback.ko.md)). 모델을 되돌리려면 이전 모델
+버전으로 서비스를 다시 시작하고 예측을 다시 실행합니다.
+
+예측 실행 한 번은 개설 하나를 컷오프 날짜 하나로 예측하며, 컷오프 날짜는 개설의 7일째부터
+70일째까지입니다([ADR 0022](docs/adr/0022-prediction-runs.ko.md)). 서비스는 컷오프 날짜에 등록 중인
+학습자를 고르고, 그 날짜 전의 `daily_activity` 활동으로 학습 단계와 같은 특성 다섯 개를 SQL 쿼리
+하나로 계산합니다. 학습자마다 위험 점수와 위험 이유, 곧 점수를 가장 많이 올린 특성 최대 두 개와 그
+값을 `risk_prediction`에 기록합니다([ADR 0023](docs/adr/0023-risk-predictions-and-reasons.ko.md)).
+기록한 예측은 고치지 않으므로, 같은 날짜를 같은 모델 버전으로 다시 실행하면 예측이 더해지지
+않습니다. 성공한 실행마다 `prediction_run`에 한 행이 더해집니다. 서비스는 오늘보다 늦은 컷오프
+날짜와, 전날의 야간 집계가 성공하지 않은 컷오프 날짜를 거절합니다.
+
+튜터의 주의 학습자 목록은 API가 제공합니다. 이 목록은 개설의 가장 최근 예측 실행에서 기록된 예측을
+읽으며, 모델 파일이 필요 없습니다([ADR 0026](docs/adr/0026-at-risk-learner-api.ko.md)). 모델
+서비스는 예측 실행과 예측의 수를 `GET /metrics`에서 Prometheus 텍스트 형식으로
+제공합니다([ADR 0025](docs/adr/0025-model-service-metrics.ko.md)).
+
 ## 설계 결정
 
 설계 결정은 `docs/adr/`에 아키텍처 결정 기록(ADR)으로 남깁니다.
@@ -82,6 +105,12 @@ Parquet 파일이 모두 있으면, 다시 실행해도 내려받거나 바꾸�
 - [ADR 0018: OULAD 적재 - 해시 이름의 원본 zip과 표마다 하나의 Parquet 파일](docs/adr/0018-oulad-ingestion.ko.md)
 - [ADR 0019: 위험 모델 학습 - 주간 스냅샷과, 결과로서의 철회 또는 낙제](docs/adr/0019-risk-model-training.ko.md)
 - [ADR 0020: 위험 모델 계약 - JSON Schema로 검사하는 계수 JSON 파일](docs/adr/0020-risk-model-contract.ko.md)
+- [ADR 0021: 모델 서비스 - API 이미지로 실행하는 별도 프로세스](docs/adr/0021-model-service-process.ko.md)
+- [ADR 0022: 예측 실행 - 한 개설을 컷오프 날짜 하나로, 7일째부터 70일째까지](docs/adr/0022-prediction-runs.ko.md)
+- [ADR 0023: 위험 예측 기록 - 학습자별 위험 점수와 위험 이유](docs/adr/0023-risk-predictions-and-reasons.ko.md)
+- [ADR 0024: 모델 불러오기와 되돌리기 - 설정으로 버전을 고르고 시작할 때 검사](docs/adr/0024-model-loading-and-rollback.ko.md)
+- [ADR 0025: 모델 서비스 지표 - /metrics의 Prometheus 텍스트 형식](docs/adr/0025-model-service-metrics.ko.md)
+- [ADR 0026: 주의 학습자 API - 최근 예측 실행에서 위험 점수가 높은 학습자 목록](docs/adr/0026-at-risk-learner-api.ko.md)
 
 ## 빌드와 실행
 
@@ -193,6 +222,47 @@ API는 헬스 체크 엔드포인트 두 개도 제공합니다. `GET /health/li
 200을 돌려줍니다. `GET /health/ready`는 PostgreSQL이 쿼리에 답하고 Redis가 명령에 답하면 상태
 200을, 둘 중 하나라도 답하지 않으면 상태 503을 돌려주며, docker compose 스택은 이 엔드포인트를
 API의 헬스 체크로 씁니다.
+
+모델 서비스는 docker compose 프로필 `model`을 줄 때만 시작하며, 저장소 루트의 `data` 폴더에 학습한
+모델이 있어야 합니다([위험 모델 학습](#위험-모델-학습) 참고). `.env`의 `RISK_MODEL_VERSION`에
+`2026-12-10.1` 같은 모델 버전을 적은 뒤 서비스를 시작합니다. 모델 서비스는 `127.0.0.1:3001`에서
+요청을 받습니다. 예측에는 컷오프 날짜 전날의 야간 집계가 필요한데, 합성 데이터에는 학습 이벤트가
+없으므로 두 번째 명령으로 그날을 손으로 집계합니다(활동 없음).
+
+```bash
+docker compose --profile model up --build --detach --wait model         # 모델 서비스 시작
+docker compose exec worker node dist/cli/aggregate.js --date 2026-11-11  # 컷오프 날짜 전날을 집계
+curl -X POST http://127.0.0.1:3001/prediction-runs \
+  -H 'content-type: application/json' \
+  -d '{"courseRunId": "<개설 2026J의 ID>", "asOfDate": "2026-11-12"}'  # 2026J의 42일째를 예측
+```
+
+모델 서비스는 API와 같은 방식으로 설정을 읽고, 값이 잘못되었거나 모델 파일을 불러오지 못하면 시작할
+때 멈춥니다. docker compose 스택에서 `OBJECT_STORAGE_DIR`은 `/data`이며, 저장소의 `data/models`
+폴더를 읽기 전용으로 연결한 곳입니다.
+
+| 설정 | 기본값 | 값 |
+| --- | --- | --- |
+| `PORT` | `3001` | 모델 서비스가 요청을 받는 포트. 1부터 65535까지의 정수 |
+| `DATABASE_URL` | 없음, 필수 | `postgres://` 또는 `postgresql://` 연결 URL |
+| `OBJECT_STORAGE_DIR` | 없음, 필수 | `models/risk/<모델 버전>/model.json`이 있는 객체 저장소 폴더 |
+| `RISK_MODEL_VERSION` | 없음, 필수 | 불러올 모델 버전. 예: `2026-12-10.1` |
+
+| 모델 서비스 엔드포인트 | 결과 |
+| --- | --- |
+| `POST /prediction-runs` | 개설 `courseRunId`의 학습자를 컷오프 날짜 `asOfDate`로 예측하고, 학습자 수와 새 예측 수를 돌려줌 |
+| `GET /health/live` | 프로세스가 실행 중이면 상태 200 |
+| `GET /health/ready` | PostgreSQL이 쿼리에 답하면 상태 200, 아니면 503 |
+| `GET /metrics` | 예측 실행의 횟수와 걸린 시간, 예측 수를 Prometheus 텍스트 형식으로 |
+
+`POST /prediction-runs`는 없는 개설에 404, 7~70일째 밖이거나 오늘보다 늦은 컷오프 날짜에 422, 컷오프
+날짜 전날의 야간 집계가 성공하지 않았으면 409로 답합니다. 튜터의 목록은 API의 엔드포인트입니다.
+
+| API 엔드포인트 | 결과 |
+| --- | --- |
+| `GET /course-runs/{courseRunId}/at-risk-learners` | 가장 최근 예측 실행에서 위험 점수가 `minRiskScore`(기본 0.5) 이상인 학습자를 점수가 높은 순으로 최대 `limit`명(기본 50, 최대 200), 위험 점수와 위험 이유와 함께 |
+
+개설에 아직 예측이 없으면 목록은 비어 있고, `asOfDate`와 `modelVersion`은 `null`입니다.
 
 ## AWS 배포
 
@@ -386,10 +456,9 @@ CI는 같은 검사를 같은 순서로 실행합니다.
 이 프로젝트는 다음 오픈 소스 소프트웨어 위에 만들어졌습니다. 각 프로젝트를 만들고 관리하는 분들께
 감사드립니다.
 
-- **서비스**: Node.js, NestJS와 Express, Drizzle ORM, node-postgres, class-validator,
-  class-transformer, RxJS, BullMQ, ioredis, MongoDB Node.js Driver, Ajv, ajv-formats, PostgreSQL,
-  Redis® Open Source 8.12, MongoDB® Community Server 9.0 (두 서버는 공식 컨테이너 이미지를 고치지
-  않고 씁니다)
+- **서비스**: Node.js, NestJS와 Express, Drizzle ORM, node-postgres, class-validator, class-transformer,
+  RxJS, BullMQ, ioredis, MongoDB Node.js Driver, Ajv, ajv-formats, prom-client, PostgreSQL, Redis®
+  Open Source 8.12, MongoDB® Community Server 9.0 (두 서버는 공식 컨테이너 이미지를 고치지 않고 씁니다)
 - **위험 모델 학습**: Python, uv, scikit-learn, pandas, NumPy, Apache Arrow (PyArrow), python-dotenv
 - **테스트와 검사**: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,
   Prettier, markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee, TFLint, Ruff, mypy,
