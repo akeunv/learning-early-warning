@@ -1,8 +1,11 @@
 import { sql } from 'drizzle-orm';
 import {
+  check,
   date,
+  doublePrecision,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -11,6 +14,7 @@ import {
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
+import type { FeatureValues, RiskReason } from '../model-service/risk-model.js';
 
 // Table and column names follow the project glossary; the comments name the
 // OULAD table each one mirrors so that the model features map back to it.
@@ -171,4 +175,56 @@ export const aggregationRun = pgTable(
     eventsSkipped: integer('events_skipped'),
   },
   (table) => [index().on(table.activityDate, table.startedAt)],
+);
+
+/**
+ * One row per prediction run that succeeded, added and never changed (ADR
+ * 0022). The at-risk learner list takes the latest run of a course run from
+ * here, so a run again after a model rollback brings that version back.
+ */
+export const predictionRun = pgTable('prediction_run', {
+  id: id(),
+  courseRunId: uuid('course_run_id')
+    .notNull()
+    .references(() => courseRun.id),
+  asOfDate: date('as_of_date', { mode: 'string' }).notNull(),
+  modelVersion: text('model_version').notNull(),
+  learnerCount: integer('learner_count').notNull(),
+  newPredictionCount: integer('new_prediction_count').notNull(),
+  startedAt: timestampWithZone('started_at').notNull(),
+  finishedAt: timestampWithZone('finished_at').notNull(),
+});
+
+/**
+ * One risk prediction per enrollment, cutoff date and model version, which the
+ * model service writes (ADR 0023). `learner_id` and `course_run_id` repeat the
+ * enrollment's values so that the at-risk learner list reads this table alone.
+ */
+export const riskPrediction = pgTable(
+  'risk_prediction',
+  {
+    id: id(),
+    enrollmentId: uuid('enrollment_id')
+      .notNull()
+      .references(() => enrollment.id),
+    learnerId: uuid('learner_id')
+      .notNull()
+      .references(() => learner.id),
+    courseRunId: uuid('course_run_id')
+      .notNull()
+      .references(() => courseRun.id),
+    asOfDate: date('as_of_date', { mode: 'string' }).notNull(),
+    modelVersion: text('model_version').notNull(),
+    riskScore: doublePrecision('risk_score').notNull(),
+    features: jsonb('features').$type<FeatureValues>().notNull(),
+    riskReasons: jsonb('risk_reasons').$type<RiskReason[]>().notNull(),
+    predictedAt: timestampWithZone('predicted_at').notNull().defaultNow(),
+  },
+  (table) => [
+    unique().on(table.enrollmentId, table.asOfDate, table.modelVersion),
+    check(
+      'risk_prediction_risk_score_range',
+      sql`${table.riskScore} >= 0 and ${table.riskScore} <= 1`,
+    ),
+  ],
 );
