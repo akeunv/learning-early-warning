@@ -7,10 +7,10 @@ import {
 } from '@nestjs/common';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import { APP_CONFIG, type AppConfig } from '../config/app-config.js';
 import * as schema from './schema.js';
 
-export type Database = NodePgDatabase<typeof schema>;
+/** The schema-aware client; `$client` is the pool, for queries written in SQL. */
+export type Database = NodePgDatabase<typeof schema> & { $client: pg.Pool };
 
 export interface DatabaseConnection {
   pool: pg.Pool;
@@ -18,6 +18,8 @@ export interface DatabaseConnection {
 }
 
 export const DATABASE = Symbol('DATABASE');
+/** The PostgreSQL URL; the API and the model service each provide it from their settings. */
+export const DATABASE_URL = Symbol('DATABASE_URL');
 const CONNECTION = Symbol('CONNECTION');
 
 /** A new connection fails after this time instead of waiting for the TCP timeout. */
@@ -46,8 +48,8 @@ export function createDatabase(databaseUrl: string): DatabaseConnection {
   providers: [
     {
       provide: CONNECTION,
-      inject: [APP_CONFIG],
-      useFactory: (config: AppConfig) => createDatabase(config.databaseUrl),
+      inject: [DATABASE_URL],
+      useFactory: (databaseUrl: string) => createDatabase(databaseUrl),
     },
     {
       provide: DATABASE,
