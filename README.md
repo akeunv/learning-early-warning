@@ -511,18 +511,18 @@ commands that repeat the measurement are in
 This project is built on the following open-source software. Thanks to the people who make and
 maintain each project.
 
-- **The service**: Node.js, NestJS with Express, Drizzle ORM, node-postgres, class-validator,
-  class-transformer, RxJS, BullMQ, ioredis, the MongoDB Node.js Driver, Ajv, ajv-formats,
-  prom-client, PostgreSQL, Redis® Open Source 8.12 and MongoDB® Community Server 9.0 (both servers
+- **The service**: Ajv, ajv-formats, BullMQ, class-transformer, class-validator, Drizzle ORM,
+  ioredis, the MongoDB Node.js Driver, NestJS with Express, Node.js, node-postgres, prom-client,
+  RxJS, MongoDB® Community Server 9.0, PostgreSQL and Redis® Open Source 8.12 (MongoDB and Redis
   unmodified, from their official container images)
-- **Risk model training**: Python, uv, scikit-learn, pandas, NumPy, Apache Arrow (PyArrow) and
-  python-dotenv
-- **Tests and checks**: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,
-  Prettier, markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee, TFLint, Ruff, mypy,
-  pandas-stubs, pytest, pytest-cov and jsonschema
-- **Containers and deployment**: Docker Compose, Terraform, the Terraform AWS provider, and the
-  GitHub Actions `aws-actions/configure-aws-credentials`, `aws-actions/amazon-ecr-login` and
-  `astral-sh/setup-uv`
+- **Risk model training**: Apache Arrow (PyArrow), NumPy, pandas, Python, python-dotenv,
+  scikit-learn and uv
+- **Tests and checks**: Drizzle Kit, ESLint, gitleaks, jsonschema, lychee, markdownlint-cli2, mypy,
+  pandas-stubs, Prettier, pytest, pytest-cov, Ruff, Supertest, Testcontainers, TFLint, Trivy,
+  TypeScript, typescript-eslint and Vitest
+- **Containers and deployment**: Docker Compose, the GitHub Actions `astral-sh/setup-uv`,
+  `aws-actions/amazon-ecr-login` and `aws-actions/configure-aws-credentials`, Terraform, and the
+  Terraform AWS provider
 - **Measurements**: k6, run from its Docker image on the PC
 
 ### Dataset

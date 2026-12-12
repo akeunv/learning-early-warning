@@ -486,15 +486,18 @@ CI는 같은 검사를 같은 순서로 실행합니다.
 이 프로젝트는 다음 오픈 소스 소프트웨어 위에 만들어졌습니다. 각 프로젝트를 만들고 관리하는 분들께
 감사드립니다.
 
-- **서비스**: Node.js, NestJS와 Express, Drizzle ORM, node-postgres, class-validator, class-transformer,
-  RxJS, BullMQ, ioredis, MongoDB Node.js Driver, Ajv, ajv-formats, prom-client, PostgreSQL, Redis®
-  Open Source 8.12, MongoDB® Community Server 9.0 (두 서버는 공식 컨테이너 이미지를 고치지 않고 씁니다)
-- **위험 모델 학습**: Python, uv, scikit-learn, pandas, NumPy, Apache Arrow (PyArrow), python-dotenv
-- **테스트와 검사**: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,
-  Prettier, markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee, TFLint, Ruff, mypy,
-  pandas-stubs, pytest, pytest-cov, jsonschema
-- **컨테이너와 배포**: Docker Compose, Terraform, Terraform AWS provider, GitHub Actions의
-  `aws-actions/configure-aws-credentials`, `aws-actions/amazon-ecr-login`, `astral-sh/setup-uv`
+- **서비스**: Ajv, ajv-formats, BullMQ, class-transformer, class-validator, Drizzle ORM,
+  ioredis, MongoDB Node.js Driver, NestJS와 Express, Node.js, node-postgres, prom-client, RxJS,
+  MongoDB® Community Server 9.0, PostgreSQL, Redis® Open Source 8.12 (MongoDB와 Redis는 공식
+  컨테이너 이미지를 고치지 않고 씁니다)
+- **위험 모델 학습**: Apache Arrow (PyArrow), NumPy, pandas, Python, python-dotenv,
+  scikit-learn, uv
+- **테스트와 검사**: Drizzle Kit, ESLint, gitleaks, jsonschema, lychee, markdownlint-cli2,
+  mypy, pandas-stubs, Prettier, pytest, pytest-cov, Ruff, Supertest, Testcontainers, TFLint, Trivy,
+  TypeScript, typescript-eslint, Vitest
+- **컨테이너와 배포**: Docker Compose, GitHub Actions의 `astral-sh/setup-uv`,
+  `aws-actions/amazon-ecr-login`, `aws-actions/configure-aws-credentials`, Terraform, Terraform AWS
+  provider
 - **측정**: k6 (PC에서 Docker 이미지로 실행)
 
 ### 데이터셋
