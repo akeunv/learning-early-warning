@@ -112,6 +112,9 @@ Parquet 파일이 모두 있으면, 다시 실행해도 내려받거나 바꾸�
 - [ADR 0025: 모델 서비스 지표 - /metrics의 Prometheus 텍스트 형식](docs/adr/0025-model-service-metrics.ko.md)
 - [ADR 0026: 주의 학습자 API - 최근 예측 실행에서 위험 점수가 높은 학습자 목록](docs/adr/0026-at-risk-learner-api.ko.md)
 - [ADR 0027: 주의 학습자 쿼리 - 목록 순서로 정렬한 복합 인덱스와 최근 실행 인덱스](docs/adr/0027-at-risk-learner-query-index.ko.md)
+- [ADR 0028: 데이터 층 - 실행 층을 삭제해도 유지되는 EBS 볼륨](docs/adr/0028-data-volume.ko.md)
+- [ADR 0029: 실행 층 - 사용자 데이터로 전달하는 모델 파일](docs/adr/0029-model-file-delivery.ko.md)
+- [ADR 0030: 운영자 API - 읽기 전용 상태 엔드포인트](docs/adr/0030-operator-api.ko.md)
 
 ## 빌드와 실행
 
@@ -268,16 +271,20 @@ curl -X POST http://127.0.0.1:3001/prediction-runs \
 ## AWS 배포
 
 `infra/aws/`의 Terraform 코드는 docker compose 스택을 AWS의 시드니 리전(`ap-southeast-2`)에
-배포합니다. 이 코드는 두 층으로 나뉘고, 층마다 Terraform 상태를 따로 둡니다.
+배포합니다. 이 코드는 세 층으로 나뉘고, 층마다 Terraform 상태를 따로 둡니다.
 
-- 기반 층(`infra/aws/foundation`)은 한 번 만들고 계속 둡니다. 기반 층에는 두 층의 Terraform 상태를
+- 기반 층(`infra/aws/foundation`)은 한 번 만들고 계속 둡니다. 기반 층에는 모든 층의 Terraform 상태를
   담는 S3 버킷, API 이미지를 담는 ECR 저장소, CI가 `main`의 커밋마다 API 이미지를 ECR에 올릴 때 쓰는
   IAM 역할, 이메일로 알리는 월 비용 예산이
   있습니다([ADR 0008](docs/adr/0008-terraform-state-storage.ko.md),
   [ADR 0009](docs/adr/0009-ci-image-publishing.ko.md)).
+- 데이터 층(`infra/aws/data`)은 한 번 만들고 계속 둡니다. 데이터 층에는 암호화한 10 GB EBS 볼륨
+  하나, 곧 데이터 볼륨이 있습니다. 데이터 볼륨은 실행 층이 없는 동안 PostgreSQL과 MongoDB의 데이터,
+  데이터베이스 비밀번호 파일, 모델 파일을 보관합니다([ADR 0028](docs/adr/0028-data-volume.ko.md)).
 - 실행 층(`infra/aws/runtime`)은 서비스를 시험하거나 시연할 때 만들고, 그 일이 끝나면 지웁니다. 실행
-  층에는 compose 스택을 실행하는 EC2 인스턴스 한 대, 들어오는 규칙이 없는 그 인스턴스의 보안 그룹,
-  그 인스턴스의 IAM 역할이 있습니다([ADR 0010](docs/adr/0010-runtime-host-and-access.ko.md)).
+  층에는 compose 스택을 실행하는 EC2 인스턴스 한 대, 그 인스턴스에 데이터 볼륨을 연결하는 리소스,
+  들어오는 규칙이 없는 그 인스턴스의 보안 그룹, 그 인스턴스의 IAM 역할이
+  있습니다([ADR 0010](docs/adr/0010-runtime-host-and-access.ko.md)).
 
 이 절의 명령에는 Terraform 1.10 이상, 이 리소스들을 만들 수 있는 계정으로 로그인한 AWS CLI, Docker,
 AWS CLI용 Session Manager 플러그인, GitHub CLI가 필요합니다. 배포마다 다른 값인 예산 알림 이메일과
@@ -320,6 +327,18 @@ GitHub 시크릿 `AWS_ECR_PUSH_ROLE_ARN`에 기반 층이 만든 역할의 ARN�
 gh secret set AWS_ECR_PUSH_ROLE_ARN --body "$(terraform output -raw ci_ecr_push_role_arn)"
 ```
 
+데이터 층은 자기 `backend.hcl`에서 상태 버킷 이름을 읽으며, 이 파일의 `bucket`에는 기반 층과 같은
+버킷 이름을 적습니다. 다음 명령은 데이터 볼륨을 기본값인 `ap-southeast-2a`에 만듭니다. 다른 가용
+영역은 변수 `availability_zone`으로 정합니다. 데이터 층은 `terraform destroy`를 막으므로, 데이터
+볼륨은 코드에서 그 보호를 지울 때까지 남습니다.
+
+```bash
+cd infra/aws/data
+cp backend.hcl.example backend.hcl          # 설정 예시 복사
+terraform init -backend-config=backend.hcl
+terraform apply                             # 데이터 볼륨 만들기
+```
+
 `main`에 없는 커밋을 AWS에서 실행하려면, 그 커밋의 API 이미지를 PC에서 빌드해 `local-`로 시작하는
 태그로 ECR에 올립니다. 다음 명령은 저장소 루트에서 실행합니다.
 `docker push --platform linux/amd64`는 인스턴스의 플랫폼용 이미지 하나만 올립니다.
@@ -332,42 +351,61 @@ docker build --file services/api/Dockerfile --tag "$image" .
 docker push --platform linux/amd64 "$image"
 ```
 
-실행 층도 `backend.hcl`에서 상태 버킷 이름을 읽으며, 이 파일의 `bucket`에는 기반 층과 같은 버킷
-이름을 적습니다. `terraform apply`는 실행할 API 이미지의 태그를 받습니다. 태그는 CI가 올린 커밋 SHA
-전체이거나 `local-` 태그입니다. Terraform은 plan 단계에서 ECR의 태그를 조회하고, 태그가 없으면
+실행 층도 같은 방법으로 자기 `backend.hcl`에서 상태 버킷 이름을 읽습니다. `terraform apply`는 두
+값을 받습니다. 첫째는 실행할 API 이미지의 태그로, CI가 올린 커밋 SHA 전체이거나 `local-`
+태그입니다. 둘째는 모델 서비스가 불러올 모델 버전입니다. Terraform은 plan 단계에서 ECR의 태그를
+조회하고, 학습 단계가 PC에 쓴 모델 파일 `data/models/risk/<version>/model.json`을
+읽습니다([ADR 0029](docs/adr/0029-model-file-delivery.ko.md)). 태그가 ECR에 없거나, 모델 파일이
+없거나, 파일의 `modelVersion`이 다른 버전이면 plan이 멈춥니다. 데이터 층을 만들기 전에도 plan이
 멈춥니다.
 
 ```bash
 cd infra/aws/runtime
-cp backend.hcl.example backend.hcl          # 설정 예시 복사
+cp backend.hcl.example backend.hcl                                          # 설정 예시 복사
 terraform init -backend-config=backend.hcl
-terraform apply -var image_tag=<tag>        # 커밋 SHA 전체, 또는 local-<짧은 SHA>
+terraform apply -var image_tag=<tag> -var risk_model_version=<version>      # tag: 커밋 SHA 전체, 또는 local-<짧은 SHA>
 ```
 
-인스턴스는 처음 시작할 때 Docker를 설치하고, ECR에 로그인하고, PostgreSQL, Redis, MongoDB의
-무작위 비밀번호를 만든 뒤 compose 스택을 시작합니다. 2026-12-08의 시험에서는
-`terraform apply`를 시작하고 98초 뒤에 인스턴스에서 API의 헬스 체크가 통과했습니다. 이 시험의 조건은
-`ap-southeast-2a`의 기본 인스턴스 유형 `c7i-flex.large`, Amazon Linux 2023 이미지
-`ami-0447ae07d2969fb2e`, Docker 25.0.14, Docker Compose 5.8.1이고, 인스턴스에는 캐시된 이미지가
-없었습니다.
+인스턴스는 처음 시작할 때 Docker를 설치하고, 데이터 볼륨을 마운트하고, ECR에 로그인합니다. 새 데이터
+볼륨이면 파일 시스템과 PostgreSQL, Redis, MongoDB의 무작위 비밀번호를 만듭니다. 전에 쓴 데이터
+볼륨이면 둘 다 그대로 두므로, 비밀번호가 볼륨의 데이터와 맞습니다. 그다음 그 버전의 모델 파일이
+데이터 볼륨에 없으면 쓰고, 모델 서비스를 포함한 compose 스택을 시작합니다. 데이터베이스에 학습자가
+없으면 시드 명령의 합성 데이터를 넣습니다. 2026-12-12의 시험에서는 전에 쓴 데이터 볼륨으로
+`terraform apply`를 시작하고 114초 뒤에 인스턴스에서 API의 헬스 체크가, 115초 뒤에 모델 서비스의
+헬스 체크가 통과했습니다. 이 시험의 조건은 `ap-southeast-2a`의 기본 인스턴스 유형
+`c7i-flex.large`, Docker Compose 5.8.1이고, 인스턴스에는 캐시된 이미지가 없었습니다.
 
 인스턴스는 들어오는 포트를 열지 않으며, 엔지니어는 Session Manager로 인스턴스에 접속합니다. 실행
-층의 출력 `shell_session_command`는 인스턴스에 셸을 여는 명령이고, 출력 `port_forwarding_command`는
-PC의 `127.0.0.1:3000`을 인스턴스의 API로 전달하는 명령입니다. 포트 포워딩은 PC의 3000번 포트를
-쓰므로, PC에서 3000번 포트를 쓰는 API가 있으면 먼저 멈춥니다. 로컬 스택의 API 컨테이너는
-`docker compose stop api`로 멈춥니다. 다음 명령은 포트 포워딩 명령을 출력합니다. 출력된 명령을 두
-번째 터미널에서 실행하고, 실행된 채로 둡니다.
+층의 출력 `shell_session_command`는 인스턴스에 셸을 여는 명령입니다. 출력
+`port_forwarding_command`는 PC의 `127.0.0.1:3000`을 인스턴스의 API로, 출력
+`model_service_port_forwarding_command`는 PC의 `127.0.0.1:3001`을 모델 서비스로 전달합니다. 포트
+포워딩은 PC의 3000번과 3001번 포트를 쓰므로, PC에서 이 포트를 쓰는 프로세스가 있으면 먼저 멈춥니다.
+로컬 스택의 API와 모델 서비스 컨테이너는 `docker compose stop api model`로 멈춥니다. 다음 명령은 두
+포트 포워딩 명령을 출력합니다. 출력된 명령을 각각 다른 터미널에서 실행하고, 둘 다 실행된 채로
+둡니다.
 
 ```bash
-terraform output -raw port_forwarding_command   # 포트 포워딩 명령 출력
+terraform output -raw port_forwarding_command                 # API의 포트 포워딩 명령 출력
+terraform output -raw model_service_port_forwarding_command   # 모델 서비스의 포트 포워딩 명령 출력
 ```
 
-포트 포워딩이 실행되는 동안, 첫 번째 터미널에서 다음 명령으로 인스턴스의 API를 확인한 뒤 실행 층을
-지웁니다.
+포트 포워딩이 실행되는 동안, 배포 확인 스크립트는 인스턴스에서 전체 흐름을 실행하고 실패한 첫
+단계에서 멈춥니다. 이 스크립트는 학습 이벤트 세 건을 보내고, 작업자가 저장할 때까지 기다리고, 컷오프
+날짜 전날의 야간 집계를 Systems Manager Run Command로 인스턴스에서 실행한 뒤, 예측을 실행하고 주의
+학습자 목록을 읽습니다. 매개변수는 `scripts/deployment/check-deployment.sh` 맨 위의 주석에 있습니다.
+컷오프 날짜는 시드한 개설의 7일째부터 70일째 사이여야 합니다.
 
 ```bash
-curl -i http://127.0.0.1:3000/health/ready  # 인스턴스의 API와 그 연결 확인
-terraform destroy -var image_tag=<tag>      # 실행 층 지우기
+../../../scripts/deployment/check-deployment.sh --as-of-date <YYYY-MM-DD>   # 인스턴스에서 전체 흐름 확인
+```
+
+학습 이벤트 큐는 인스턴스의 루트 볼륨에 있으므로, 실행 층을 지우면 큐에서 기다리던 학습 이벤트가
+사라집니다. 지우기 전에 [운영자 API](#운영자-api)에서 큐의 작업 수 네 개가 모두 0인지 확인합니다.
+`terraform destroy`는 인스턴스를 멈춰 데이터베이스를 종료한 뒤 데이터 볼륨을 분리합니다.
+
+```bash
+curl http://127.0.0.1:3000/operator/ingestion                               # 큐가 비었는지 확인
+terraform destroy -var image_tag=<tag> -var risk_model_version=<version>    # 실행 층 지우기
 ```
 
 ## 테스트와 CI
@@ -478,6 +516,35 @@ CI는 같은 검사를 같은 순서로 실행합니다.
 [학습 이벤트 적재 부하 측정](docs/measurements/learning-event-ingestion.ko.md)에 있습니다.
 
 ## 운영
+
+### 운영자 API
+
+실행 중인 서비스의 상태를 조회하는 읽기 전용 엔드포인트이며, 인증은
+없습니다([ADR 0030](docs/adr/0030-operator-api.ko.md)). API는 `127.0.0.1:3000`, 모델 서비스(compose
+프로필 `model`)는 `127.0.0.1:3001`에서 요청을 받습니다. AWS에서는 [AWS 배포](#aws-배포)의 포트
+포워딩으로 같은 포트에 접속합니다.
+
+| 엔드포인트 | 응답 |
+| --- | --- |
+| `GET /operator/ingestion` (API) | `queue`: 학습 이벤트 큐의 `waiting`·`active`·`delayed`·`failed` 작업 수. `aggregationRuns`: 최근 야간 집계 7건, 시작 시각 역순. `activityDate`, `status`, `startedAt`, `finishedAt`, `eventsRead`, `rowsWritten`, `eventsSkipped` (실패한 실행은 건수 필드가 `null`). Redis 장애 시 `503 Service Unavailable` |
+| `GET /operator/prediction-runs` (API) | `predictionRuns`: 최근 예측 실행, 종료 시각 역순. `courseRunId`, `asOfDate`, `modelVersion`, `learnerCount`, `newPredictionCount`, `finishedAt`. 쿼리 `limit`: 1~100 정수, 기본 20. 그 밖의 값은 `400 Bad Request` |
+| `GET /operator/model` (모델 서비스) | `modelVersion`, `trainedAt`, `features`: 불러온 모델의 버전, 학습 시각, 모델 파일 순서의 특성 이름 |
+
+자주 하는 확인은 다음과 같습니다.
+
+| 확인할 일 | 보는 값 |
+| --- | --- |
+| 모델 교체·되돌리기 반영 | `/operator/model`의 `modelVersion`과 최근 예측 실행의 `modelVersion`이 같은지 |
+| 실행 층 삭제 전 큐 비움 | `queue`의 네 값이 모두 0인지 (ADR 0028의 [결과](docs/adr/0028-data-volume.ko.md#결과) 절) |
+| 야간 집계 실패 | `aggregationRuns`의 `status`가 `failed`인지 |
+
+다음 명령은 로컬이나 포트 포워딩 중인 PC에서 세 엔드포인트를 호출합니다.
+
+```bash
+curl -s http://127.0.0.1:3000/operator/ingestion                  # 큐 작업 수와 최근 야간 집계
+curl -s "http://127.0.0.1:3000/operator/prediction-runs?limit=5"  # 최근 예측 실행 5건
+curl -s http://127.0.0.1:3001/operator/model                      # 불러온 모델의 버전과 특성
+```
 
 ## 감사의 글
 

@@ -14,8 +14,13 @@ variable "instance_type" {
   default     = "c7i-flex.large"
 }
 
-variable "availability_zone" {
-  description = "Availability zone of the default subnet that the instance is placed in."
+variable "risk_model_version" {
+  description = "Model version that the model service loads: data/models/risk/<version>/model.json on this PC goes into the user data (docs/adr/0029)."
   type        = string
-  default     = "ap-southeast-2a"
+
+  # The modelVersion pattern of contracts/risk-model/v1.schema.json.
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$", var.risk_model_version))
+    error_message = "risk_model_version must be a model version name: lowercase letters, digits, dots and hyphens, starting and ending with a letter or digit."
+  }
 }

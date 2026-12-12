@@ -2,17 +2,18 @@
 # user data writes it to /opt/app/compose.yml (docs/adr/0010).
 #
 # Same services and runtime limits as docker-compose.yml at the repository
-# root, with three differences: the API image comes from ECR, PostgreSQL,
+# root, with these differences: the API image comes from ECR, PostgreSQL,
 # Redis and MongoDB publish no port (their shells run inside their containers
-# through docker compose exec), and they also restart with the Docker engine
-# after a reboot.
+# through docker compose exec), they also restart with the Docker engine
+# after a reboot, PostgreSQL, MongoDB and the model files are on the data
+# volume at /srv/data (docs/adr/0028), and the model service always runs.
 
 name: learning-early-warning
 
 x-api-runtime: &api-runtime
   image: ${api_image}
   environment: &api-environment
-    DATABASE_URL: postgres://app:$${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/learning_early_warning
+    DATABASE_URL: &database-url postgres://app:$${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/learning_early_warning
     REDIS_URL: redis://:$${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}@redis:6379
   read_only: true
   tmpfs:
@@ -32,7 +33,7 @@ services:
       POSTGRES_PASSWORD: $${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: learning_early_warning
     volumes:
-      - postgres-data:/var/lib/postgresql
+      - /srv/data/postgres:/var/lib/postgresql
     healthcheck:
       test: [CMD, pg_isready, -U, app, -d, learning_early_warning]
       interval: 2s
@@ -72,7 +73,7 @@ services:
       MONGO_INITDB_ROOT_USERNAME: app
       MONGO_INITDB_ROOT_PASSWORD: $${MONGODB_PASSWORD:?Set MONGODB_PASSWORD in .env}
     volumes:
-      - mongodb-data:/data/db
+      - /srv/data/mongodb:/data/db
     healthcheck:
       test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping')"]
       interval: 2s
@@ -123,7 +124,35 @@ services:
       mongodb:
         condition: service_healthy
 
+  model:
+    <<: *api-runtime
+    command: [node, dist/model-service.js]
+    # The model service uses PostgreSQL and the model files only, so it gets
+    # neither the Redis nor the MongoDB password.
+    environment:
+      DATABASE_URL: *database-url
+      OBJECT_STORAGE_DIR: /data
+      # Quoted, so that YAML keeps a version such as 1.10 as text.
+      RISK_MODEL_VERSION: "${risk_model_version}"
+    # User data writes the model file here (docs/adr/0029).
+    volumes:
+      - /srv/data/models:/data/models:ro
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:3001:3001
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+# The queue stays on the root volume (docs/adr/0028).
 volumes:
-  postgres-data:
   redis-data:
-  mongodb-data:

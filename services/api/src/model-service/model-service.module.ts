@@ -3,6 +3,7 @@ import { Clock } from '../common/clock.js';
 import type { ModelServiceConfig } from '../config/app-config.js';
 import { DATABASE_URL, DatabaseModule } from '../database/database.module.js';
 import { ModelHealthController } from './model-health.controller.js';
+import { OperatorModelController } from './operator-model.controller.js';
 import { RISK_MODEL } from './model-service.tokens.js';
 import {
   MetricsController,
@@ -20,9 +21,9 @@ export interface ModelServiceOptions {
 }
 
 /**
- * The model service: prediction runs, health probes and metrics (ADR 0021).
- * It shares the database module and schema with the API but none of the API's
- * routes.
+ * The model service: prediction runs, health probes, metrics (ADR 0021) and
+ * the loaded model's state (ADR 0030). It shares the database module and
+ * schema with the API but none of the API's routes.
  */
 @Module({})
 export class ModelServiceModule {
@@ -35,6 +36,7 @@ export class ModelServiceModule {
         PredictionRunsController,
         ModelHealthController,
         MetricsController,
+        OperatorModelController,
       ],
       providers: [
         { provide: DATABASE_URL, useValue: options.config.databaseUrl },

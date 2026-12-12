@@ -5,9 +5,10 @@ data "aws_vpc" "default" {
   default = true
 }
 
+# The data volume's availability zone, the only zone that it attaches in.
 data "aws_subnet" "default" {
   vpc_id            = data.aws_vpc.default.id
-  availability_zone = var.availability_zone
+  availability_zone = data.aws_ebs_volume.data.availability_zone
   default_for_az    = true
 }
 

@@ -1,6 +1,7 @@
 # One EC2 instance that runs the compose stack (docs/adr/0010). User data runs
-# only at the first boot, so a change to it (such as a new image tag) replaces
-# the instance.
+# only at the first boot, so a change to it (such as a new image tag or model
+# version) replaces the instance. The databases live on the data volume
+# (docs/adr/0028), so a new instance keeps their data.
 
 data "aws_ssm_parameter" "al2023_ami" {
   name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
@@ -28,8 +29,20 @@ locals {
   ecr_registry = split("/", data.aws_ecr_repository.api.repository_url)[0]
 
   compose_file = templatefile("${path.module}/compose.yml.tftpl", {
-    api_image = data.aws_ecr_image.api.image_uri
+    api_image          = data.aws_ecr_image.api.image_uri
+    risk_model_version = var.risk_model_version
   })
+
+  # The model file from the object storage folder on this PC (docs/adr/0029).
+  # A missing file is empty here and fails the precondition of the instance,
+  # which terraform destroy does not check, so a PC without the file can
+  # still remove the runtime layer.
+  model_path = "${path.module}/../../../data/models/risk/${var.risk_model_version}/model.json"
+  model_file = fileexists(local.model_path) ? file(local.model_path) : ""
+
+  # Amazon Linux links this block device mapping name to the NVMe device of
+  # the volume, whose serial number is the volume ID without the hyphen.
+  data_device_name = "/dev/sdf"
 }
 
 resource "aws_instance" "runtime" {
@@ -46,6 +59,10 @@ resource "aws_instance" "runtime" {
     compose_version = local.compose_version
     compose_sha256  = local.compose_sha256
     compose_file    = local.compose_file
+    data_device     = local.data_device_name
+    data_serial     = replace(data.aws_ebs_volume.data.id, "-", "")
+    model_version   = var.risk_model_version
+    model_file      = local.model_file
   })
   user_data_replace_on_change = true
 
@@ -67,10 +84,14 @@ resource "aws_instance" "runtime" {
     Name = "learning-early-warning-runtime"
   }
 
-  # A newer Amazon Linux image would otherwise replace the running instance,
-  # and its database with it, at the next apply. A new runtime layer starts
-  # from the newest image.
+  # A newer Amazon Linux image would otherwise replace the running instance
+  # at the next apply. A new runtime layer starts from the newest image.
   lifecycle {
     ignore_changes = [ami]
+
+    precondition {
+      condition     = try(jsondecode(local.model_file).modelVersion, null) == var.risk_model_version
+      error_message = "data/models/risk/${var.risk_model_version}/model.json is missing on this PC, or its modelVersion is not ${var.risk_model_version}."
+    }
   }
 }
