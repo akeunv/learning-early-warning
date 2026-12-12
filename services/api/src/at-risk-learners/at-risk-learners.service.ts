@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { DATABASE, type Database } from '../database/database.module.js';
 import { courseRun } from '../database/schema.js';
 import type { RiskReason } from '../model-service/risk-model.js';
+import { AT_RISK_LEARNER_QUERY } from './at-risk-learners.query.js';
 
 export interface AtRiskLearner {
   learnerId: string;
@@ -28,39 +29,6 @@ interface ListRow {
   risk_reasons: RiskReason[] | null;
 }
 
-// One statement (ADR 0026). `latest` picks the latest prediction run of the
-// course run from the run records (ADR 0022): the latest cutoff date and, when
-// that date has several runs, the run that finished last. The lateral subquery
-// reads risk_prediction once for that run's learners at or above the
-// threshold; the left join keeps the run's row when none qualify. Parameters:
-// $1 course run, $2 threshold, $3 limit.
-const LIST_QUERY = `
-with latest as (
-  select as_of_date, model_version
-  from prediction_run
-  where course_run_id = $1
-  order by as_of_date desc, finished_at desc, id desc
-  limit 1
-)
-select latest.as_of_date::text as as_of_date,
-       latest.model_version,
-       listed.learner_id,
-       listed.enrollment_id,
-       listed.risk_score,
-       listed.risk_reasons
-from latest
-left join lateral (
-  select learner_id, enrollment_id, risk_score, risk_reasons
-  from risk_prediction
-  where course_run_id = $1
-    and as_of_date = latest.as_of_date
-    and model_version = latest.model_version
-    and risk_score >= $2
-  order by risk_score desc, learner_id
-  limit $3
-) listed on true
-order by listed.risk_score desc, listed.learner_id`;
-
 /** The learners a tutor may want to look at first (ADR 0026). */
 @Injectable()
 export class AtRiskLearnersService {
@@ -79,11 +47,10 @@ export class AtRiskLearnersService {
       throw new NotFoundException(`Course run ${courseRunId} does not exist.`);
     }
 
-    const { rows } = await this.database.$client.query<ListRow>(LIST_QUERY, [
-      courseRunId,
-      minRiskScore,
-      limit,
-    ]);
+    const { rows } = await this.database.$client.query<ListRow>(
+      AT_RISK_LEARNER_QUERY,
+      [courseRunId, minRiskScore, limit],
+    );
     const [first] = rows;
     return {
       courseRunId,

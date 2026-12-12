@@ -111,6 +111,7 @@ Parquet 파일이 모두 있으면, 다시 실행해도 내려받거나 바꾸�
 - [ADR 0024: 모델 불러오기와 되돌리기 - 설정으로 버전을 고르고 시작할 때 검사](docs/adr/0024-model-loading-and-rollback.ko.md)
 - [ADR 0025: 모델 서비스 지표 - /metrics의 Prometheus 텍스트 형식](docs/adr/0025-model-service-metrics.ko.md)
 - [ADR 0026: 주의 학습자 API - 최근 예측 실행에서 위험 점수가 높은 학습자 목록](docs/adr/0026-at-risk-learner-api.ko.md)
+- [ADR 0027: 주의 학습자 쿼리 - 목록 순서로 정렬한 복합 인덱스와 최근 실행 인덱스](docs/adr/0027-at-risk-learner-query-index.ko.md)
 
 ## 빌드와 실행
 
@@ -447,6 +448,35 @@ CI는 같은 검사를 같은 순서로 실행합니다.
 
 ## 측정
 
+### 주의 학습자 쿼리
+
+주의 학습자 API는 `risk_prediction` 테이블에서 목록을 만듭니다. 이 테이블은 예측 실행마다 등록
+하나에 한 행씩 늘어나며, 목록에 맞는 인덱스가 없으면 쿼리가 테이블 전체를 읽습니다. 로컬
+스택의 합성 예측 600만 행으로 [ADR 0027](docs/adr/0027-at-risk-learner-query-index.ko.md)의 인덱스
+구성을 비교했습니다. 선택한 인덱스를 두면 쿼리는 요청한 개설의 가장 최근 예측 실행만 목록 순서로
+읽습니다.
+
+| 지표 | 인덱스 전 | 인덱스 후 |
+| --- | ---: | ---: |
+| 쿼리 실행 시간 중앙값 | 522.5 ms | 0.067 ms |
+| API 응답 시간 중앙값 | 540.0 ms | 2.6 ms |
+
+데이터, 방법, 재현 명령은 [주의 학습자 쿼리 측정](docs/measurements/at-risk-query.ko.md)에 있습니다.
+
+### 학습 이벤트 적재
+
+학습 이벤트 API는 이벤트를 큐에 넣고, 작업자 하나가 큐의 이벤트를 MongoDB에 저장합니다. 로컬
+스택에서 k6로 `POST /learning-events`에 이벤트를 초당 1,000건과 3,000건으로 30초씩 보내며, 큐를
+1초마다 기록했습니다.
+
+| 부하 (이벤트) | API 응답 시간 p95 | 최대 대기 (건) | 저장 |
+| --- | ---: | ---: | --- |
+| 초당 1,000건 | 2.66 ms | 12 | 바로 저장 |
+| 초당 3,000건 | 1.99 ms | 32,519 | 부하가 끝나고 약 14초 뒤 모두 저장 |
+
+두 부하 모두 API는 모든 요청을 받았고, 실패한 이벤트는 없었습니다. 구성, 결과, 재현 명령은
+[학습 이벤트 적재 부하 측정](docs/measurements/learning-event-ingestion.ko.md)에 있습니다.
+
 ## 운영
 
 ## 감사의 글
@@ -456,15 +486,19 @@ CI는 같은 검사를 같은 순서로 실행합니다.
 이 프로젝트는 다음 오픈 소스 소프트웨어 위에 만들어졌습니다. 각 프로젝트를 만들고 관리하는 분들께
 감사드립니다.
 
-- **서비스**: Node.js, NestJS와 Express, Drizzle ORM, node-postgres, class-validator, class-transformer,
-  RxJS, BullMQ, ioredis, MongoDB Node.js Driver, Ajv, ajv-formats, prom-client, PostgreSQL, Redis®
-  Open Source 8.12, MongoDB® Community Server 9.0 (두 서버는 공식 컨테이너 이미지를 고치지 않고 씁니다)
-- **위험 모델 학습**: Python, uv, scikit-learn, pandas, NumPy, Apache Arrow (PyArrow), python-dotenv
-- **테스트와 검사**: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,
-  Prettier, markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee, TFLint, Ruff, mypy,
-  pandas-stubs, pytest, pytest-cov, jsonschema
-- **컨테이너와 배포**: Docker Compose, Terraform, Terraform AWS provider, GitHub Actions의
-  `aws-actions/configure-aws-credentials`, `aws-actions/amazon-ecr-login`, `astral-sh/setup-uv`
+- **서비스**: Ajv, ajv-formats, BullMQ, class-transformer, class-validator, Drizzle ORM,
+  ioredis, MongoDB Node.js Driver, NestJS와 Express, Node.js, node-postgres, prom-client, RxJS,
+  MongoDB® Community Server 9.0, PostgreSQL, Redis® Open Source 8.12 (MongoDB와 Redis는 공식
+  컨테이너 이미지를 고치지 않고 씁니다)
+- **위험 모델 학습**: Apache Arrow (PyArrow), NumPy, pandas, Python, python-dotenv,
+  scikit-learn, uv
+- **테스트와 검사**: Drizzle Kit, ESLint, gitleaks, jsonschema, lychee, markdownlint-cli2,
+  mypy, pandas-stubs, Prettier, pytest, pytest-cov, Ruff, Supertest, Testcontainers, TFLint, Trivy,
+  TypeScript, typescript-eslint, Vitest
+- **컨테이너와 배포**: Docker Compose, GitHub Actions의 `astral-sh/setup-uv`,
+  `aws-actions/amazon-ecr-login`, `aws-actions/configure-aws-credentials`, Terraform, Terraform AWS
+  provider
+- **측정**: k6 (PC에서 Docker 이미지로 실행)
 
 ### 데이터셋
 
@@ -483,6 +517,7 @@ Parquet로 바꾸고, `train` 명령이 그 표로 학습 특성을 계산합니
 ### 상표
 
 - **Amazon Web Services, AWS**: Amazon.com, Inc. 또는 그 계열사의 상표입니다.
+- **k6**: Grafana Labs의 상표입니다.
 - **MongoDB**: MongoDB, Inc.의 등록 상표입니다.
 - **Python**: Python Software Foundation의 등록 상표입니다.
 - **Redis**: Redis Ltd.의 등록 상표이며, 그에 관한 모든 권리는 Redis Ltd.에 있습니다.

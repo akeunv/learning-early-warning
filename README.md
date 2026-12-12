@@ -122,6 +122,7 @@ The design decisions are recorded as architecture decision records (ADRs) in `do
 - [ADR 0024: Model loading and rollback - the version chosen by a setting, checked at start](docs/adr/0024-model-loading-and-rollback.md)
 - [ADR 0025: Model service metrics - the Prometheus text format at /metrics](docs/adr/0025-model-service-metrics.md)
 - [ADR 0026: At-risk learner API - the highest risk scores of the latest prediction run](docs/adr/0026-at-risk-learner-api.md)
+- [ADR 0027: At-risk learner query - a composite index in list order and a latest-run index](docs/adr/0027-at-risk-learner-query-index.md)
 
 ## Build and run
 
@@ -470,6 +471,37 @@ nothing.
 
 ## Measurements
 
+### At-risk learner query
+
+The at-risk learner API builds its list from the `risk_prediction` table, which grows by one row per
+enrollment for every prediction run. Without an index that fits the list, the query reads the tables
+in full. The index setups of [ADR 0027](docs/adr/0027-at-risk-learner-query-index.md) were compared
+on 6 million synthetic predictions in the local stack. With the chosen indexes, the query reads only
+the latest prediction run of the requested course run, in list order.
+
+| Metric | Before the indexes | After the indexes |
+| --- | ---: | ---: |
+| Median execution time of the query | 522.5 ms | 0.067 ms |
+| Median response time of the API | 540.0 ms | 2.6 ms |
+
+The data, the method and the commands that repeat the measurement are in
+[At-risk learner query measurement](docs/measurements/at-risk-query.md).
+
+### Learning event ingestion
+
+The learning event API adds events to a queue, and one worker stores the events from the queue in
+MongoDB. In the local stack, k6 sent events to `POST /learning-events` at 1,000 and 3,000 events a
+second for 30 seconds each, and the queue was recorded every second.
+
+| Load (events) | API response time p95 | Largest backlog (events) | Stored |
+| --- | ---: | ---: | --- |
+| 1,000 a second | 2.66 ms | 12 | As they came |
+| 3,000 a second | 1.99 ms | 32,519 | All, about 14 seconds after the load stopped |
+
+At both loads the API accepted every request, and no event failed. The setup, the results and the
+commands that repeat the measurement are in
+[Learning event ingestion load measurement](docs/measurements/learning-event-ingestion.md).
+
 ## Operations
 
 ## Acknowledgements
@@ -479,18 +511,19 @@ nothing.
 This project is built on the following open-source software. Thanks to the people who make and
 maintain each project.
 
-- **The service**: Node.js, NestJS with Express, Drizzle ORM, node-postgres, class-validator,
-  class-transformer, RxJS, BullMQ, ioredis, the MongoDB Node.js Driver, Ajv, ajv-formats,
-  prom-client, PostgreSQL, Redis® Open Source 8.12 and MongoDB® Community Server 9.0 (both servers
+- **The service**: Ajv, ajv-formats, BullMQ, class-transformer, class-validator, Drizzle ORM,
+  ioredis, the MongoDB Node.js Driver, NestJS with Express, Node.js, node-postgres, prom-client,
+  RxJS, MongoDB® Community Server 9.0, PostgreSQL and Redis® Open Source 8.12 (MongoDB and Redis
   unmodified, from their official container images)
-- **Risk model training**: Python, uv, scikit-learn, pandas, NumPy, Apache Arrow (PyArrow) and
-  python-dotenv
-- **Tests and checks**: TypeScript, Vitest, Testcontainers, Supertest, ESLint, typescript-eslint,
-  Prettier, markdownlint-cli2, Drizzle Kit, Trivy, gitleaks, lychee, TFLint, Ruff, mypy,
-  pandas-stubs, pytest, pytest-cov and jsonschema
-- **Containers and deployment**: Docker Compose, Terraform, the Terraform AWS provider, and the
-  GitHub Actions `aws-actions/configure-aws-credentials`, `aws-actions/amazon-ecr-login` and
-  `astral-sh/setup-uv`
+- **Risk model training**: Apache Arrow (PyArrow), NumPy, pandas, Python, python-dotenv,
+  scikit-learn and uv
+- **Tests and checks**: Drizzle Kit, ESLint, gitleaks, jsonschema, lychee, markdownlint-cli2, mypy,
+  pandas-stubs, Prettier, pytest, pytest-cov, Ruff, Supertest, Testcontainers, TFLint, Trivy,
+  TypeScript, typescript-eslint and Vitest
+- **Containers and deployment**: Docker Compose, the GitHub Actions `astral-sh/setup-uv`,
+  `aws-actions/amazon-ecr-login` and `aws-actions/configure-aws-credentials`, Terraform, and the
+  Terraform AWS provider
+- **Measurements**: k6, run from its Docker image on the PC
 
 ### Dataset
 
@@ -510,6 +543,7 @@ those tables.
 ### Trademarks
 
 - Amazon Web Services and AWS are trademarks of Amazon.com, Inc. or its affiliates.
+- k6 is a trademark of Grafana Labs.
 - MongoDB is a registered trademark of MongoDB, Inc.
 - Python is a registered trademark of the Python Software Foundation.
 - Redis is a registered trademark of Redis Ltd. Any rights therein are reserved to Redis Ltd.

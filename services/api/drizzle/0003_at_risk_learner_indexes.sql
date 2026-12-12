@@ -1,0 +1,2 @@
+CREATE INDEX "prediction_run_latest_index" ON "prediction_run" USING btree ("course_run_id","as_of_date" DESC NULLS FIRST,"finished_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);--> statement-breakpoint
+CREATE INDEX "risk_prediction_at_risk_learner_list_index" ON "risk_prediction" USING btree ("course_run_id","as_of_date","model_version","risk_score" DESC NULLS FIRST,"learner_id");
