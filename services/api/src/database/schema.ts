@@ -182,18 +182,31 @@ export const aggregationRun = pgTable(
  * 0022). The at-risk learner list takes the latest run of a course run from
  * here, so a run again after a model rollback brings that version back.
  */
-export const predictionRun = pgTable('prediction_run', {
-  id: id(),
-  courseRunId: uuid('course_run_id')
-    .notNull()
-    .references(() => courseRun.id),
-  asOfDate: date('as_of_date', { mode: 'string' }).notNull(),
-  modelVersion: text('model_version').notNull(),
-  learnerCount: integer('learner_count').notNull(),
-  newPredictionCount: integer('new_prediction_count').notNull(),
-  startedAt: timestampWithZone('started_at').notNull(),
-  finishedAt: timestampWithZone('finished_at').notNull(),
-});
+export const predictionRun = pgTable(
+  'prediction_run',
+  {
+    id: id(),
+    courseRunId: uuid('course_run_id')
+      .notNull()
+      .references(() => courseRun.id),
+    asOfDate: date('as_of_date', { mode: 'string' }).notNull(),
+    modelVersion: text('model_version').notNull(),
+    learnerCount: integer('learner_count').notNull(),
+    newPredictionCount: integer('new_prediction_count').notNull(),
+    startedAt: timestampWithZone('started_at').notNull(),
+    finishedAt: timestampWithZone('finished_at').notNull(),
+  },
+  (table) => [
+    // The at-risk learner list finds the latest run of a course run here (ADR
+    // 0027). NULLS FIRST matches the query's `order by ... desc`.
+    index('prediction_run_latest_index').on(
+      table.courseRunId,
+      table.asOfDate.desc().nullsFirst(),
+      table.finishedAt.desc().nullsFirst(),
+      table.id.desc().nullsFirst(),
+    ),
+  ],
+);
 
 /**
  * One risk prediction per enrollment, cutoff date and model version, which the
@@ -222,6 +235,16 @@ export const riskPrediction = pgTable(
   },
   (table) => [
     unique().on(table.enrollmentId, table.asOfDate, table.modelVersion),
+    // The at-risk learner list reads one run's rows in list order (ADR 0027).
+    // Named here because the generated name passes PostgreSQL's 63-byte limit;
+    // NULLS FIRST matches the query's `order by risk_score desc`.
+    index('risk_prediction_at_risk_learner_list_index').on(
+      table.courseRunId,
+      table.asOfDate,
+      table.modelVersion,
+      table.riskScore.desc().nullsFirst(),
+      table.learnerId,
+    ),
     check(
       'risk_prediction_risk_score_range',
       sql`${table.riskScore} >= 0 and ${table.riskScore} <= 1`,

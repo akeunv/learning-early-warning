@@ -122,6 +122,7 @@ The design decisions are recorded as architecture decision records (ADRs) in `do
 - [ADR 0024: Model loading and rollback - the version chosen by a setting, checked at start](docs/adr/0024-model-loading-and-rollback.md)
 - [ADR 0025: Model service metrics - the Prometheus text format at /metrics](docs/adr/0025-model-service-metrics.md)
 - [ADR 0026: At-risk learner API - the highest risk scores of the latest prediction run](docs/adr/0026-at-risk-learner-api.md)
+- [ADR 0027: At-risk learner query - a composite index in list order and a latest-run index](docs/adr/0027-at-risk-learner-query-index.md)
 
 ## Build and run
 
@@ -469,6 +470,22 @@ commit SHA ([ADR 0009](docs/adr/0009-ci-image-publishing.md)). When the GitHub s
 nothing.
 
 ## Measurements
+
+### At-risk learner query
+
+The at-risk learner API builds its list from the `risk_prediction` table, which grows by one row per
+enrollment for every prediction run. Without an index that fits the list, the query reads the tables
+in full. The index setups of [ADR 0027](docs/adr/0027-at-risk-learner-query-index.md) were compared
+on 6 million synthetic predictions in the local stack. With the chosen indexes, the query reads only
+the latest prediction run of the requested course run, in list order.
+
+| Metric | Before the indexes | After the indexes |
+| --- | ---: | ---: |
+| Median execution time of the query | 522.5 ms | 0.067 ms |
+| Median response time of the API | 540.0 ms | 2.6 ms |
+
+The data, the method and the commands that repeat the measurement are in
+[At-risk learner query measurement](docs/measurements/at-risk-query.md).
 
 ## Operations
 

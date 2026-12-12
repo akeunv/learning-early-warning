@@ -111,6 +111,7 @@ Parquet 파일이 모두 있으면, 다시 실행해도 내려받거나 바꾸�
 - [ADR 0024: 모델 불러오기와 되돌리기 - 설정으로 버전을 고르고 시작할 때 검사](docs/adr/0024-model-loading-and-rollback.ko.md)
 - [ADR 0025: 모델 서비스 지표 - /metrics의 Prometheus 텍스트 형식](docs/adr/0025-model-service-metrics.ko.md)
 - [ADR 0026: 주의 학습자 API - 최근 예측 실행에서 위험 점수가 높은 학습자 목록](docs/adr/0026-at-risk-learner-api.ko.md)
+- [ADR 0027: 주의 학습자 쿼리 - 목록 순서로 정렬한 복합 인덱스와 최근 실행 인덱스](docs/adr/0027-at-risk-learner-query-index.ko.md)
 
 ## 빌드와 실행
 
@@ -446,6 +447,21 @@ CI는 같은 검사를 같은 순서로 실행합니다.
 `AWS_ECR_PUSH_ROLE_ARN`이 없으면, 게시 잡은 아무것도 올리지 않습니다.
 
 ## 측정
+
+### 주의 학습자 쿼리
+
+주의 학습자 API는 `risk_prediction` 테이블에서 목록을 만듭니다. 이 테이블은 예측 실행마다 등록
+하나에 한 행씩 늘어나며, 목록에 맞는 인덱스가 없으면 쿼리가 테이블 전체를 읽습니다. 로컬
+스택의 합성 예측 600만 행으로 [ADR 0027](docs/adr/0027-at-risk-learner-query-index.ko.md)의 인덱스
+구성을 비교했습니다. 선택한 인덱스를 두면 쿼리는 요청한 개설의 가장 최근 예측 실행만 목록 순서로
+읽습니다.
+
+| 지표 | 인덱스 전 | 인덱스 후 |
+| --- | ---: | ---: |
+| 쿼리 실행 시간 중앙값 | 522.5 ms | 0.067 ms |
+| API 응답 시간 중앙값 | 540.0 ms | 2.6 ms |
+
+데이터, 방법, 재현 명령은 [주의 학습자 쿼리 측정](docs/measurements/at-risk-query.ko.md)에 있습니다.
 
 ## 운영
 
