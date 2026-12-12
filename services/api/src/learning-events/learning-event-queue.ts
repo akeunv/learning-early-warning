@@ -112,6 +112,37 @@ export async function retryFailedLearningEvents(
   return failed.length;
 }
 
+/** Jobs of the learning event queue by state, for the operator API (ADR 0030). */
+export interface LearningEventJobCounts {
+  waiting: number;
+  active: number;
+  delayed: number;
+  failed: number;
+}
+
+/** Counts the jobs by state; throws QueueUnavailableError while Redis is unreachable. */
+export async function countLearningEventJobs(
+  queue: LearningEventQueue,
+): Promise<LearningEventJobCounts> {
+  await waitUntilReady(queue);
+  try {
+    const counts = await queue.getJobCounts(
+      'waiting',
+      'active',
+      'delayed',
+      'failed',
+    );
+    return {
+      waiting: counts.waiting ?? 0,
+      active: counts.active ?? 0,
+      delayed: counts.delayed ?? 0,
+      failed: counts.failed ?? 0,
+    };
+  } catch (error) {
+    throw new QueueUnavailableError(error);
+  }
+}
+
 /** Answers whether Redis responds, for the readiness check. */
 export async function pingQueue(queue: LearningEventQueue): Promise<void> {
   await waitUntilReady(queue);
