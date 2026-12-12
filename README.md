@@ -487,6 +487,21 @@ the latest prediction run of the requested course run, in list order.
 The data, the method and the commands that repeat the measurement are in
 [At-risk learner query measurement](docs/measurements/at-risk-query.md).
 
+### Learning event ingestion
+
+The learning event API adds events to a queue, and one worker stores the events from the queue in
+MongoDB. In the local stack, k6 sent events to `POST /learning-events` at 1,000 and 3,000 events a
+second for 30 seconds each, and the queue was recorded every second.
+
+| Load (events) | API response time p95 | Largest backlog (events) | Stored |
+| --- | ---: | ---: | --- |
+| 1,000 a second | 2.66 ms | 12 | As they came |
+| 3,000 a second | 1.99 ms | 32,519 | All, about 14 seconds after the load stopped |
+
+At both loads the API accepted every request, and no event failed. The setup, the results and the
+commands that repeat the measurement are in
+[Learning event ingestion load measurement](docs/measurements/learning-event-ingestion.md).
+
 ## Operations
 
 ## Acknowledgements
@@ -508,6 +523,7 @@ maintain each project.
 - **Containers and deployment**: Docker Compose, Terraform, the Terraform AWS provider, and the
   GitHub Actions `aws-actions/configure-aws-credentials`, `aws-actions/amazon-ecr-login` and
   `astral-sh/setup-uv`
+- **Measurements**: k6, run from its Docker image on the PC
 
 ### Dataset
 
@@ -527,6 +543,7 @@ those tables.
 ### Trademarks
 
 - Amazon Web Services and AWS are trademarks of Amazon.com, Inc. or its affiliates.
+- k6 is a trademark of Grafana Labs.
 - MongoDB is a registered trademark of MongoDB, Inc.
 - Python is a registered trademark of the Python Software Foundation.
 - Redis is a registered trademark of Redis Ltd. Any rights therein are reserved to Redis Ltd.

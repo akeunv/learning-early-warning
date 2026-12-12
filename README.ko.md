@@ -463,6 +463,20 @@ CI는 같은 검사를 같은 순서로 실행합니다.
 
 데이터, 방법, 재현 명령은 [주의 학습자 쿼리 측정](docs/measurements/at-risk-query.ko.md)에 있습니다.
 
+### 학습 이벤트 적재
+
+학습 이벤트 API는 이벤트를 큐에 넣고, 작업자 하나가 큐의 이벤트를 MongoDB에 저장합니다. 로컬
+스택에서 k6로 `POST /learning-events`에 이벤트를 초당 1,000건과 3,000건으로 30초씩 보내며, 큐를
+1초마다 기록했습니다.
+
+| 부하 (이벤트) | API 응답 시간 p95 | 최대 대기 (건) | 저장 |
+| --- | ---: | ---: | --- |
+| 초당 1,000건 | 2.66 ms | 12 | 바로 저장 |
+| 초당 3,000건 | 1.99 ms | 32,519 | 부하가 끝나고 약 14초 뒤 모두 저장 |
+
+두 부하 모두 API는 모든 요청을 받았고, 실패한 이벤트는 없었습니다. 구성, 결과, 재현 명령은
+[학습 이벤트 적재 부하 측정](docs/measurements/learning-event-ingestion.ko.md)에 있습니다.
+
 ## 운영
 
 ## 감사의 글
@@ -481,6 +495,7 @@ CI는 같은 검사를 같은 순서로 실행합니다.
   pandas-stubs, pytest, pytest-cov, jsonschema
 - **컨테이너와 배포**: Docker Compose, Terraform, Terraform AWS provider, GitHub Actions의
   `aws-actions/configure-aws-credentials`, `aws-actions/amazon-ecr-login`, `astral-sh/setup-uv`
+- **측정**: k6 (PC에서 Docker 이미지로 실행)
 
 ### 데이터셋
 
@@ -499,6 +514,7 @@ Parquet로 바꾸고, `train` 명령이 그 표로 학습 특성을 계산합니
 ### 상표
 
 - **Amazon Web Services, AWS**: Amazon.com, Inc. 또는 그 계열사의 상표입니다.
+- **k6**: Grafana Labs의 상표입니다.
 - **MongoDB**: MongoDB, Inc.의 등록 상표입니다.
 - **Python**: Python Software Foundation의 등록 상표입니다.
 - **Redis**: Redis Ltd.의 등록 상표이며, 그에 관한 모든 권리는 Redis Ltd.에 있습니다.
