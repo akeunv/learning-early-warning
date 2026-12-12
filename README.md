@@ -123,6 +123,9 @@ The design decisions are recorded as architecture decision records (ADRs) in `do
 - [ADR 0025: Model service metrics - the Prometheus text format at /metrics](docs/adr/0025-model-service-metrics.md)
 - [ADR 0026: At-risk learner API - the highest risk scores of the latest prediction run](docs/adr/0026-at-risk-learner-api.md)
 - [ADR 0027: At-risk learner query - a composite index in list order and a latest-run index](docs/adr/0027-at-risk-learner-query-index.md)
+- [ADR 0028: Data layer - an EBS volume kept when the runtime layer is deleted](docs/adr/0028-data-volume.md)
+- [ADR 0029: Runtime layer - the model file delivered in the user data](docs/adr/0029-model-file-delivery.md)
+- [ADR 0030: Operator API - read-only status endpoints](docs/adr/0030-operator-api.md)
 
 ## Build and run
 
@@ -285,17 +288,21 @@ are `null`.
 ## Deployment on AWS
 
 The Terraform code in `infra/aws/` deploys the docker compose stack to AWS, in the Sydney region
-(`ap-southeast-2`). The code has two layers, and each layer keeps its own Terraform state.
+(`ap-southeast-2`). The code has three layers, and each layer keeps its own Terraform state.
 
 - The foundation layer, in `infra/aws/foundation`, is created once and kept. It holds the S3 bucket
-  for the Terraform state of both layers, the ECR repository for the API image, the IAM role that CI
+  for the Terraform state of all layers, the ECR repository for the API image, the IAM role that CI
   uses to push the API image of each `main` commit to ECR, and a monthly cost budget with email
   alerts ([ADR 0008](docs/adr/0008-terraform-state-storage.md),
   [ADR 0009](docs/adr/0009-ci-image-publishing.md)).
+- The data layer, in `infra/aws/data`, is created once and kept. It holds one encrypted 10 GB EBS
+  volume, the data volume, which keeps the PostgreSQL and MongoDB data, the database password file
+  and the model files while the runtime layer does not exist
+  ([ADR 0028](docs/adr/0028-data-volume.md)).
 - The runtime layer, in `infra/aws/runtime`, is created to try or demonstrate the service and
   removed when that work is done. It holds one EC2 instance that runs the compose stack, the
-  instance's security group with no inbound rule, and the instance's IAM role
-  ([ADR 0010](docs/adr/0010-runtime-host-and-access.md)).
+  attachment of the data volume to the instance, the instance's security group with no inbound
+  rule, and the instance's IAM role ([ADR 0010](docs/adr/0010-runtime-host-and-access.md)).
 
 The commands in this section need Terraform 1.10 or later, the AWS CLI signed in to an account that
 may create these resources, Docker, the Session Manager plugin for the AWS CLI, and the GitHub CLI.
@@ -340,6 +347,19 @@ created, CI pushes the API image of each `main` commit to ECR, tagged with the f
 gh secret set AWS_ECR_PUSH_ROLE_ARN --body "$(terraform output -raw ci_ecr_push_role_arn)"
 ```
 
+The data layer reads the state bucket name from its own `backend.hcl`, where `bucket` is set to the
+same bucket as for the foundation layer. The following commands create the data volume, in
+`ap-southeast-2a` by default; the variable `availability_zone` sets another availability zone. The
+data layer blocks `terraform destroy`, so the data volume stays until its protection is removed from
+the code.
+
+```bash
+cd infra/aws/data
+cp backend.hcl.example backend.hcl          # copy the settings example
+terraform init -backend-config=backend.hcl
+terraform apply                             # create the data volume
+```
+
 To run a commit that is not on `main` on AWS, build the API image of that commit on the PC and push
 it to ECR under a tag that starts with `local-`. The following commands run from the repository
 root. `docker push --platform linux/amd64` pushes the image for the instance's platform alone.
@@ -352,43 +372,65 @@ docker build --file services/api/Dockerfile --tag "$image" .
 docker push --platform linux/amd64 "$image"
 ```
 
-The runtime layer also reads the state bucket name from its own `backend.hcl`, where `bucket` is set
-to the same bucket as for the foundation layer. `terraform apply` takes the tag of the API image to
-run: a full commit SHA that CI pushed, or a `local-` tag. Terraform looks the tag up in ECR while it
-plans and stops when the tag is not there.
+The runtime layer reads the state bucket name from its own `backend.hcl` in the same way.
+`terraform apply` takes two values. The first is the tag of the API image to run: a full commit SHA
+that CI pushed, or a `local-` tag. The second is the model version that the model service loads.
+While it plans, Terraform looks the tag up in ECR, and reads the model file
+`data/models/risk/<version>/model.json` that the training step wrote on the PC
+([ADR 0029](docs/adr/0029-model-file-delivery.md)). The plan stops when the tag is not in ECR, when
+the model file is missing, or when the file's `modelVersion` is another version. The plan also
+stops when the data layer has not been created.
 
 ```bash
 cd infra/aws/runtime
-cp backend.hcl.example backend.hcl          # copy the settings example
+cp backend.hcl.example backend.hcl                                          # copy the settings example
 terraform init -backend-config=backend.hcl
-terraform apply -var image_tag=<tag>        # a full commit SHA, or local-<short SHA>
+terraform apply -var image_tag=<tag> -var risk_model_version=<version>      # tag: a full commit SHA, or local-<short SHA>
 ```
 
-When the instance first starts, it installs Docker, signs in to ECR, creates random passwords for
-PostgreSQL, Redis and MongoDB, and starts the compose stack. In a trial on 2026-12-08, the API's
-health check on the instance passed 98 seconds after `terraform apply` started. The trial used the
-default instance type `c7i-flex.large` in `ap-southeast-2a`, the Amazon Linux 2023 image
-`ami-0447ae07d2969fb2e`, Docker 25.0.14 and Docker Compose 5.8.1, and the instance had no image
-cached.
+When the instance first starts, it installs Docker, mounts the data volume and signs in to ECR. On a
+new data volume, the instance creates a file system and random passwords for PostgreSQL, Redis and
+MongoDB; on a data volume used before, it keeps both, so the passwords match the data on the volume.
+The instance writes the model file to the data volume when that version is not there yet, and starts
+the compose stack with the model service. When the database has no learners, the instance adds the
+synthetic data of the seed command. In a trial on 2026-12-12 with a data volume used before, the
+health checks of the API and the model service on the instance passed 114 and 115 seconds after
+`terraform apply` started. The trial used the default instance type `c7i-flex.large` in
+`ap-southeast-2a` and Docker Compose 5.8.1, and the instance had no image cached.
 
 The instance opens no inbound port, and an engineer reaches it through Session Manager. The output
-`shell_session_command` of the runtime layer is the command that opens a shell on the instance, and
-the output `port_forwarding_command` is the command that forwards `127.0.0.1:3000` on the PC to the
-API on the instance. The port forwarding uses port 3000 on the PC, so first stop any API that uses
-that port on the PC; `docker compose stop api` stops the API container of the local stack. The
-following command prints the port forwarding command. Run the printed command in a second terminal,
-and keep it running.
+`shell_session_command` of the runtime layer is the command that opens a shell on the instance. The
+output `port_forwarding_command` forwards `127.0.0.1:3000` on the PC to the API on the instance, and
+the output `model_service_port_forwarding_command` forwards `127.0.0.1:3001` on the PC to the model
+service. The port forwarding uses ports 3000 and 3001 on the PC, so first stop any process that
+uses those ports on the PC; `docker compose stop api model` stops the API and model service
+containers of the local stack. The following commands print the two port forwarding commands. Run
+each printed command in a terminal of its own, and keep both running.
 
 ```bash
-terraform output -raw port_forwarding_command   # print the port forwarding command
+terraform output -raw port_forwarding_command                 # print the API's port forwarding command
+terraform output -raw model_service_port_forwarding_command   # print the model service's port forwarding command
 ```
 
-While the port forwarding runs, the following commands, in the first terminal, check the API on the
-instance and then remove the runtime layer.
+While the port forwarding runs, the deployment check script runs the whole flow on the instance and
+stops at the first step that fails. The script sends three learning events, waits until the worker
+has stored them, runs the nightly aggregation of the day before the cutoff date on the instance
+through Systems Manager Run Command, runs a prediction, and reads the at-risk learner list. Its
+parameters are in the comment at the top of `scripts/deployment/check-deployment.sh`. The cutoff
+date must be day 7 to day 70 of a seeded course run.
 
 ```bash
-curl -i http://127.0.0.1:3000/health/ready  # check the API on the instance and its connections
-terraform destroy -var image_tag=<tag>      # remove the runtime layer
+../../../scripts/deployment/check-deployment.sh --as-of-date <YYYY-MM-DD>   # check the whole flow on the instance
+```
+
+The learning event queue is kept on the instance's root volume, so learning events that wait in the
+queue are lost when the runtime layer is removed. Before the removal, check in
+[Operator API](#operator-api) that all four job counts of the queue are zero. `terraform destroy`
+stops the instance, which shuts the databases down, before it detaches the data volume.
+
+```bash
+curl http://127.0.0.1:3000/operator/ingestion                               # check that the queue is empty
+terraform destroy -var image_tag=<tag> -var risk_model_version=<version>    # remove the runtime layer
 ```
 
 ## Tests and CI
@@ -503,6 +545,35 @@ commands that repeat the measurement are in
 [Learning event ingestion load measurement](docs/measurements/learning-event-ingestion.md).
 
 ## Operations
+
+### Operator API
+
+The operator API is a set of read-only endpoints that report the state of the running services,
+without authentication ([ADR 0030](docs/adr/0030-operator-api.md)). The API listens on
+`127.0.0.1:3000`, and the model service (compose profile `model`) on `127.0.0.1:3001`. On AWS, the
+port forwarding in [Deployment on AWS](#deployment-on-aws) reaches the same ports.
+
+| Endpoint | Response |
+| --- | --- |
+| `GET /operator/ingestion` (API) | `queue`: the job counts of the learning event queue in `waiting`, `active`, `delayed` and `failed`. `aggregationRuns`: the last 7 nightly aggregation runs, latest start first, with `activityDate`, `status`, `startedAt`, `finishedAt`, `eventsRead`, `rowsWritten` and `eventsSkipped` (the counts are `null` for a failed run). `503 Service Unavailable` when Redis fails |
+| `GET /operator/prediction-runs` (API) | `predictionRuns`: the recent prediction runs, latest end first, with `courseRunId`, `asOfDate`, `modelVersion`, `learnerCount`, `newPredictionCount` and `finishedAt`. Query `limit`: an integer from 1 to 100, default 20; any other value gets `400 Bad Request` |
+| `GET /operator/model` (model service) | `modelVersion`, `trainedAt`, `features`: the loaded model's version, training time and feature names in model file order |
+
+Common checks:
+
+| Check | Value to read |
+| --- | --- |
+| A model change or rollback took effect | The `modelVersion` of `/operator/model` equals the `modelVersion` of the latest prediction run |
+| The queue is empty before the runtime layer is deleted | All four `queue` values are 0 (ADR 0028's [Consequences](docs/adr/0028-data-volume.md#consequences)) |
+| A nightly aggregation failed | The `status` in `aggregationRuns` is `failed` |
+
+The following commands call the three endpoints, locally or through the port forwarding.
+
+```bash
+curl -s http://127.0.0.1:3000/operator/ingestion                  # Queue job counts and recent nightly aggregations
+curl -s "http://127.0.0.1:3000/operator/prediction-runs?limit=5"  # The last 5 prediction runs
+curl -s http://127.0.0.1:3001/operator/model                      # The loaded model's version and features
+```
 
 ## Acknowledgements
 
