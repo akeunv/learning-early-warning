@@ -9,40 +9,97 @@ echo "user-data: start $(date --iso-8601=seconds)"
 # Docker from the Amazon Linux repositories. The Docker Compose plugin comes
 # from its GitHub release and must match the pinned SHA-256 checksum.
 dnf install --assumeyes docker
-systemctl enable --now docker
 curl --fail --silent --show-error --location --output /tmp/docker-compose \
   "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-x86_64"
 echo "${compose_sha256}  /tmp/docker-compose" | sha256sum --check --strict
 install -D --mode 0755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
 rm /tmp/docker-compose
 
+# The data volume (docs/adr/0028). Terraform attaches it after the instance
+# starts, so wait for the device, and check by the serial number that it is
+# the data volume before using it.
+device=${data_device}
+for _ in $(seq 1 60); do
+  [ -e "$device" ] && break
+  sleep 5
+done
+if [ ! -e "$device" ]; then
+  echo "user-data: $device not attached after 300 s" >&2
+  exit 1
+fi
+serial=$(lsblk --nodeps --noheadings --output SERIAL "$device" | tr -d '[:space:]')
+if [ "$serial" != "${data_serial}" ]; then
+  echo "user-data: $device has serial '$serial', not the data volume" >&2
+  exit 1
+fi
+# A new volume has no file system yet; an existing one is never formatted.
+if [ -z "$(blkid --output value --match-tag TYPE "$device" || true)" ]; then
+  mkfs.xfs "$device"
+fi
+uuid=$(blkid --output value --match-tag UUID "$device")
+install --directory /srv/data
+echo "UUID=$uuid /srv/data xfs defaults,nofail 0 2" >>/etc/fstab
+mount /srv/data
+chmod 0700 /srv/data
+# After a reboot, Docker starts its containers only once the volume is mounted.
+install -D --mode 0644 /dev/stdin /etc/systemd/system/docker.service.d/data-volume.conf <<'UNIT'
+[Unit]
+RequiresMountsFor=/srv/data
+UNIT
+systemctl daemon-reload
+systemctl enable --now docker
+
 # The instance role allows pulling from the API's ECR repository.
 aws ecr get-login-password --region ${region} \
   | docker login --username AWS --password-stdin ${ecr_registry}
 
-# New random PostgreSQL, Redis and MongoDB passwords for each instance, readable by root only.
+# PostgreSQL, Redis and MongoDB passwords, readable by root only. They are
+# made once and kept on the volume, so they match the data there.
 install --directory --mode 0700 /opt/app
-(umask 077 && printf 'POSTGRES_PASSWORD=%s\nREDIS_PASSWORD=%s\nMONGODB_PASSWORD=%s\n' \
-  "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" >/opt/app/.env)
+if [ ! -f /srv/data/app.env ]; then
+  (umask 077 && printf 'POSTGRES_PASSWORD=%s\nREDIS_PASSWORD=%s\nMONGODB_PASSWORD=%s\n' \
+    "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" >/srv/data/app.env)
+fi
+ln --symbolic --force /srv/data/app.env /opt/app/.env
+
+# The model file (docs/adr/0029). A model version is never overwritten, so a
+# file that is already on the volume stays.
+model_dir=/srv/data/models/risk/${model_version}
+if [ ! -f "$model_dir/model.json" ]; then
+  install --directory --mode 0755 /srv/data/models /srv/data/models/risk "$model_dir"
+  cat >"$model_dir/model.json.tmp" <<'MODEL'
+${model_file}
+MODEL
+  chmod 0644 "$model_dir/model.json.tmp"
+  mv "$model_dir/model.json.tmp" "$model_dir/model.json"
+fi
 
 cat >/opt/app/compose.yml <<'COMPOSE'
 ${compose_file}
 COMPOSE
 
 cd /opt/app
-# up returns once migrate has finished and api has started; then wait for the
-# api health check, which calls /health/ready.
+# up returns once migrate has finished and the services have started.
 docker compose up --detach
 # The images are pulled, so remove the ECR token from /root/.docker/config.json.
 # Restarted containers reuse the local images and need no sign-in.
 docker logout ${ecr_registry}
-for _ in $(seq 1 60); do
-  if [ "$(docker compose ps api --format '{{.Health}}')" = healthy ]; then
-    echo "user-data: api healthy $(date --iso-8601=seconds)"
-    exit 0
-  fi
-  sleep 5
-done
-echo "user-data: api not healthy after 300 s" >&2
-docker compose ps --all >&2
-exit 1
+
+# Waits up to 300 s for the health check of a service, which calls /health/ready.
+wait_healthy() {
+  for _ in $(seq 1 60); do
+    if [ "$(docker compose ps "$1" --format '{{.Health}}')" = healthy ]; then
+      echo "user-data: $1 healthy $(date --iso-8601=seconds)"
+      return 0
+    fi
+    sleep 5
+  done
+  echo "user-data: $1 not healthy after 300 s" >&2
+  docker compose ps --all >&2
+  return 1
+}
+
+wait_healthy api
+# Synthetic data for a new database; a database with learners is left alone.
+docker compose run --rm migrate node dist/cli/seed.js
+wait_healthy model
