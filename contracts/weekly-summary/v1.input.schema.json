@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:learning-early-warning:contract:weekly-summary:v1:input",
+  "title": "Weekly summary input, version 1",
+  "description": "The values of one risk prediction that the summary job sends to the LLM provider as the user message. It holds aggregate values only: no learner ID, enrollment ID, name or course code.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["features", "riskReasons", "riskScore"],
+  "properties": {
+    "features": {
+      "description": "The five feature values of the prediction. days_since_start is the cutoff day of the prediction.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "active_day_count",
+        "click_count_last_7_days",
+        "click_count_total",
+        "days_since_last_activity",
+        "days_since_start"
+      ],
+      "properties": {
+        "days_since_start": {
+          "description": "Days from the start date of the course run to the cutoff date.",
+          "type": "integer",
+          "minimum": 7,
+          "maximum": 70
+        },
+        "click_count_total": {
+          "description": "Clicks on course materials before the cutoff date.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "active_day_count": {
+          "description": "Days with at least one click before the cutoff date.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "click_count_last_7_days": {
+          "description": "Clicks in the seven days before the cutoff date.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "days_since_last_activity": {
+          "description": "Days from the last day with a click to the cutoff date, or days_since_start when there is no click.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "riskScore": {
+      "description": "The model's estimate, from 0 to 1, that the learner withdraws from or fails the course run.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "riskReasons": {
+      "description": "Up to two features that raised the risk score most, largest first, with the learner's values.",
+      "type": "array",
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["feature", "value"],
+        "properties": {
+          "feature": {
+            "enum": [
+              "days_since_start",
+              "click_count_total",
+              "active_day_count",
+              "click_count_last_7_days",
+              "days_since_last_activity"
+            ]
+          },
+          "value": { "type": "number" }
+        }
+      }
+    }
+  }
+}

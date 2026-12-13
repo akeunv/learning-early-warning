@@ -5,11 +5,21 @@ import { courseRun } from '../database/schema.js';
 import type { RiskReason } from '../model-service/risk-model.js';
 import { AT_RISK_LEARNER_QUERY } from './at-risk-learners.query.js';
 
+/** A summary written by an LLM, marked as such with its model (ADR 0034). */
+export interface WeeklySummary {
+  text: string;
+  generatedBy: 'llm';
+  model: string;
+  generatedAt: string;
+}
+
 export interface AtRiskLearner {
   learnerId: string;
   enrollmentId: string;
   riskScore: number;
   riskReasons: RiskReason[];
+  /** null until the weekly summary job has written one for this prediction. */
+  weeklySummary: WeeklySummary | null;
 }
 
 export interface AtRiskLearnerList {
@@ -27,6 +37,9 @@ interface ListRow {
   enrollment_id: string | null;
   risk_score: number | null;
   risk_reasons: RiskReason[] | null;
+  summary: string | null;
+  summary_model: string | null;
+  summary_created_at: Date | null;
 }
 
 /** The learners a tutor may want to look at first (ADR 0026). */
@@ -70,9 +83,27 @@ export class AtRiskLearnersService {
                   feature: reason.feature,
                   value: reason.value,
                 })),
+                weeklySummary: weeklySummaryOf(row),
               },
             ],
       ),
     };
   }
+}
+
+/** The three summary columns are all set or all null, by the left join. */
+function weeklySummaryOf(row: ListRow): WeeklySummary | null {
+  if (
+    row.summary === null ||
+    row.summary_model === null ||
+    row.summary_created_at === null
+  ) {
+    return null;
+  }
+  return {
+    text: row.summary,
+    generatedBy: 'llm',
+    model: row.summary_model,
+    generatedAt: row.summary_created_at.toISOString(),
+  };
 }

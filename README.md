@@ -11,6 +11,31 @@ written when the part it describes is built.
 This is a personal project for education and portfolio purposes; the learners and activity inside
 the service are synthetic data.
 
+## Demo
+
+The recording below runs the service from learning event ingestion to the tutor's list on the local
+docker compose stack. The input is two weeks of synthetic learning events for the course run C105
+2026J. Commands run in the upper pane of the screen, and the worker's log appears in the lower pane.
+The comments `# 1.` to `# 5.` in the upper pane are the numbers of the steps listed below. The wait
+of about 70 seconds while the worker writes the weekly summaries is cut.
+
+![A terminal recording: a client sends learning events, each day is aggregated, a prediction run follows and the worker writes the weekly summaries, and the tutor's list and the operator API show the results](docs/demo/end-to-end.gif)
+
+1. **Learning event ingestion**: The client sends 5,309 events from 2026-11-05 to 2026-11-18 to
+   `POST /learning-events`, up to 100 events at a time in 54 requests. The API puts the events on a
+   queue, and the worker stores them in MongoDB ([ADR 0011](docs/adr/0011-learning-event-queue.md)).
+   The operator API then shows that no job is left in the queue.
+2. **Nightly aggregation**: The aggregation command, which runs each night, runs once for each of
+   the 14 days and records each day's activity in `daily_activity`
+   ([ADR 0015](docs/adr/0015-nightly-aggregation.md)).
+3. **Prediction and weekly summaries**: The model service runs a prediction for the course run at
+   the cutoff date 2026-11-19, day 49 of the course run, and adds a weekly summary job to the queue.
+   The worker then writes the summaries, as described in [Weekly summary](#weekly-summary).
+4. **Tutor's list**: The first two learners on the tutor's at-risk learner list show their risk
+   score, risk reasons and weekly summary.
+5. **Operator API**: The operator API shows the prediction run that has just finished, as described
+   in [Operator API](#operator-api).
+
 ## Architecture
 
 ## Components
@@ -92,6 +117,45 @@ latest prediction run of a course run, and needs no model file
 and predictions at `GET /metrics` in the Prometheus text format
 ([ADR 0025](docs/adr/0025-model-service-metrics.md)).
 
+### Weekly summary
+
+Learners on the tutor's list come with a summary of one or two sentences that an LLM wrote. The
+LLM writes it from the recorded values of one risk prediction, and the tutor reads the reasons for
+the risk score in these sentences.
+
+- **Separate from the prediction**: when a prediction run succeeds, the model service adds one job
+  to the BullMQ queue `weekly-summary`, and the worker writes the summaries
+  ([ADR 0032](docs/adr/0032-weekly-summary-job.md)). When the LLM provider is slow or does not
+  answer, only the summaries are late or missing, and the predictions and the tutor's list are not
+  affected. When Redis does not answer, the prediction run still succeeds and only a warning is
+  logged.
+- **Retries and a cost cap**: for each call, the SDK sets a time limit of 30 seconds and retries
+  twice; for each job, BullMQ runs the job twice more, 30 and 60 seconds apart. A job that runs
+  again skips the predictions that already have a summary, so no summary is paid for twice. The
+  summaries cover the learners whose risk score is at least 0.5 (the default threshold of the
+  tutor's list), highest first, up to `WEEKLY_SUMMARY_MAX_LEARNERS` (50 by default) per run.
+- **A replaceable provider**: the implementation that calls the Messages API through the Anthropic
+  TypeScript SDK is kept behind the interface `WeeklySummaryWriter`. The default model is Claude
+  Haiku 5.5 ([ADR 0031](docs/adr/0031-weekly-summary-writer.md)).
+- **Minimal personal data**: a request carries no learner ID or name. It sends only the five feature
+  values, one of which is the number of days since the course run started, the risk score and the
+  risk reasons.
+- **Checked and traceable output**: the prompt and the JSON Schemas of the input and the output are
+  in the versioned summary contract `contracts/weekly-summary/`
+  ([ADR 0033](docs/adr/0033-weekly-summary-contract.md)). Only a response that passes the output
+  schema is stored. A refused response or one that fails the check is not retried, because a second
+  call is likely to end the same way, and that learner appears on the list without a summary. Each
+  summary is stored in the `weekly_summary` table with the model name and the contract version, and
+  the tutor's list marks the `weeklySummary` field as text that an LLM wrote
+  ([ADR 0034](docs/adr/0034-weekly-summary-storage.md)).
+
+In a run on the local stack with the synthetic data on 2026-12-13, the job wrote 50 summaries in
+about 72 seconds, with 48,750 input tokens and 4,138 output tokens.
+
+The API key `ANTHROPIC_API_KEY` stays in the local `.env` file only. Delivering the key to the
+runtime layer on AWS would need a secret store and permissions that do not exist there now, so the
+deployment on AWS runs without summaries.
+
 ## Design decisions
 
 The design decisions are recorded as architecture decision records (ADRs) in `docs/adr/`.
@@ -126,6 +190,10 @@ The design decisions are recorded as architecture decision records (ADRs) in `do
 - [ADR 0028: Data layer - an EBS volume kept when the runtime layer is deleted](docs/adr/0028-data-volume.md)
 - [ADR 0029: Runtime layer - the model file delivered in the user data](docs/adr/0029-model-file-delivery.md)
 - [ADR 0030: Operator API - read-only status endpoints](docs/adr/0030-operator-api.md)
+- [ADR 0031: Weekly summary writer - the Anthropic API through its SDK, behind an interface](docs/adr/0031-weekly-summary-writer.md)
+- [ADR 0032: Weekly summary job - one queued job per prediction run, run by the worker](docs/adr/0032-weekly-summary-job.md)
+- [ADR 0033: Weekly summary contract - prompt and formats as files, the response checked before storage](docs/adr/0033-weekly-summary-contract.md)
+- [ADR 0034: Weekly summary storage - a table keyed by risk prediction, shown in the tutor list](docs/adr/0034-weekly-summary-storage.md)
 
 ## Build and run
 
@@ -188,13 +256,17 @@ API checks the settings at start-up and stops with a message if a value is inval
 
 The worker reads its settings in the same way: from environment variables and from a `.env` file in
 the folder where it starts, and it checks them at start-up. The worker does not listen on a port, so
-it has no `PORT` setting.
+it has no `PORT` setting. The last three settings are for the weekly summaries; without
+`ANTHROPIC_API_KEY`, the worker writes no summary.
 
 | Setting | Default | Value |
 | --- | --- | --- |
 | `DATABASE_URL` | None, required | A `postgres://` or `postgresql://` connection URL |
 | `REDIS_URL` | None, required | A `redis://` or `rediss://` connection URL |
 | `MONGODB_URL` | None, required | A `mongodb://` or `mongodb+srv://` connection URL |
+| `ANTHROPIC_API_KEY` | None | The Anthropic API key. Each summary is a paid API call |
+| `WEEKLY_SUMMARY_MODEL` | `claude-haiku-5-5` | The model that writes the summaries |
+| `WEEKLY_SUMMARY_MAX_LEARNERS` | `50` | The most summaries per prediction run, an integer from 1 to 200 |
 
 The learner API names the learner in the path. Request bodies are JSON, and every error is returned
 as `application/problem+json` ([ADR 0005](docs/adr/0005-api-error-responses.md)).
@@ -264,6 +336,7 @@ value is invalid or the model file cannot be loaded. In the docker compose stack
 | --- | --- | --- |
 | `PORT` | `3001` | The port that the model service listens on, an integer from 1 to 65535 |
 | `DATABASE_URL` | None, required | A `postgres://` or `postgresql://` connection URL |
+| `REDIS_URL` | None, required | A `redis://` or `rediss://` connection URL, for the weekly summary jobs |
 | `OBJECT_STORAGE_DIR` | None, required | The object store folder that holds `models/risk/<model version>/model.json` |
 | `RISK_MODEL_VERSION` | None, required | The model version to load, such as `2026-12-10.1` |
 
@@ -280,10 +353,28 @@ not succeeded. The tutor's list is an endpoint of the API.
 
 | API endpoint | Result |
 | --- | --- |
-| `GET /course-runs/{courseRunId}/at-risk-learners` | The learners of the latest prediction run whose risk score is at least `minRiskScore` (0.5 by default), highest first, at most `limit` of them (50 by default, up to 200), each with the risk score and risk reasons |
+| `GET /course-runs/{courseRunId}/at-risk-learners` | The learners of the latest prediction run whose risk score is at least `minRiskScore` (0.5 by default), highest first, at most `limit` of them (50 by default, up to 200), each with the risk score, risk reasons and weekly summary |
 
 When the course run has no prediction yet, the list is empty and its `asOfDate` and `modelVersion`
-are `null`.
+are `null`. Each learner's `weeklySummary` is `null` until the worker has written a summary for
+that prediction. A written summary has the following fields.
+
+| Field | Value |
+| --- | --- |
+| `text` | The summary |
+| `generatedBy` | `llm`, which marks the text as written by an LLM |
+| `model` | The model that the provider named in its response |
+| `generatedAt` | The time when the worker stored the summary |
+
+When `ANTHROPIC_API_KEY` is set in `.env` before the stack starts, the worker writes the summaries
+of each prediction run, and logs one line per job with the run record's ID and the number of
+summaries written, already written, refused and malformed. A refused or malformed response leaves
+that learner without a summary. The following command adds the job of a run again, and the job then
+writes only the summaries still missing.
+
+```bash
+docker compose exec worker node dist/cli/summarize.js --prediction-run <run record ID>  # add the summary job of a run again
+```
 
 ## Deployment on AWS
 
@@ -582,10 +673,10 @@ curl -s http://127.0.0.1:3001/operator/model                      # The loaded m
 This project is built on the following open-source software. Thanks to the people who make and
 maintain each project.
 
-- **The service**: Ajv, ajv-formats, BullMQ, class-transformer, class-validator, Drizzle ORM,
-  ioredis, the MongoDB Node.js Driver, NestJS with Express, Node.js, node-postgres, prom-client,
-  RxJS, MongoDB® Community Server 9.0, PostgreSQL and Redis® Open Source 8.12 (MongoDB and Redis
-  unmodified, from their official container images)
+- **The service**: Ajv, ajv-formats, the Anthropic TypeScript SDK, BullMQ, class-transformer,
+  class-validator, Drizzle ORM, ioredis, the MongoDB Node.js Driver, NestJS with Express, Node.js,
+  node-postgres, prom-client, RxJS, MongoDB® Community Server 9.0, PostgreSQL and Redis® Open Source
+  8.12 (MongoDB and Redis unmodified, from their official container images)
 - **Risk model training**: Apache Arrow (PyArrow), NumPy, pandas, Python, python-dotenv,
   scikit-learn and uv
 - **Tests and checks**: Drizzle Kit, ESLint, gitleaks, jsonschema, lychee, markdownlint-cli2, mypy,
@@ -613,6 +704,7 @@ those tables.
 
 ### Trademarks
 
+- Anthropic and Claude are trademarks of Anthropic, PBC.
 - Amazon Web Services and AWS are trademarks of Amazon.com, Inc. or its affiliates.
 - k6 is a trademark of Grafana Labs.
 - MongoDB is a registered trademark of MongoDB, Inc.

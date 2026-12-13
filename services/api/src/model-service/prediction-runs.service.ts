@@ -2,6 +2,7 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -9,6 +10,11 @@ import { and, eq } from 'drizzle-orm';
 import { Clock } from '../common/clock.js';
 import { DATABASE, type Database } from '../database/database.module.js';
 import { aggregationRun, courseRun } from '../database/schema.js';
+import {
+  enqueueWeeklySummary,
+  WEEKLY_SUMMARY_QUEUE,
+  type WeeklySummaryQueue,
+} from '../weekly-summaries/weekly-summary-job.js';
 import { RISK_MODEL } from './model-service.tokens.js';
 import { PredictionMetrics } from './prediction-metrics.js';
 import {
@@ -103,7 +109,10 @@ on conflict (enrollment_id, as_of_date, model_version) do nothing`;
 const RUN_QUERY = `
 insert into prediction_run (course_run_id, as_of_date, model_version, learner_count,
   new_prediction_count, started_at, finished_at)
-values ($1, $2::date, $3, $4, $5, $6, clock_timestamp())`;
+values ($1, $2::date, $3, $4, $5, $6, clock_timestamp())
+returning id`;
+
+const logger = new Logger('PredictionRuns');
 
 /** Runs a prediction for one course run and cutoff date (ADR 0022, ADR 0023). */
 @Injectable()
@@ -113,6 +122,8 @@ export class PredictionRunsService {
     @Inject(RISK_MODEL) private readonly model: RiskModel,
     private readonly metrics: PredictionMetrics,
     private readonly clock: Clock,
+    @Inject(WEEKLY_SUMMARY_QUEUE)
+    private readonly summaryQueue: WeeklySummaryQueue,
   ) {}
 
   async run(
@@ -131,13 +142,14 @@ export class PredictionRunsService {
       startDate,
       daysSinceStart,
     );
-    const newPredictionCount = await this.record(
+    const { runId, newPredictionCount } = await this.record(
       courseRunId,
       asOfDate,
       learners,
       startedAt,
     );
     this.metrics.countPredictions(newPredictionCount);
+    await this.addSummaryJob(runId);
     return {
       courseRunId,
       asOfDate,
@@ -146,6 +158,21 @@ export class PredictionRunsService {
       learnerCount: learners.length,
       newPredictionCount,
     };
+  }
+
+  /**
+   * Adds the weekly summary job of the run (ADR 0032). The run is already
+   * recorded, so a queue that does not answer leaves it successful; an
+   * operator adds the job again with cli/summarize.js.
+   */
+  private async addSummaryJob(runId: string): Promise<void> {
+    try {
+      await enqueueWeeklySummary(this.summaryQueue, runId);
+    } catch (error) {
+      logger.warn(
+        `The weekly summary job of prediction run ${runId} was not queued: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   /** The cutoff date as a day of the course run, which must be day 7 to day 70. */
@@ -235,14 +262,14 @@ export class PredictionRunsService {
 
   /**
    * Writes the predictions and the run record in one transaction and returns
-   * how many predictions are new.
+   * the run record's ID and how many predictions are new.
    */
   private async record(
     courseRunId: string,
     asOfDate: string,
     learners: LearnerFeatures[],
     startedAt: Date,
-  ): Promise<number> {
+  ): Promise<{ runId: string; newPredictionCount: number }> {
     const client = await this.database.$client.connect();
     try {
       await client.query('begin');
@@ -259,7 +286,7 @@ export class PredictionRunsService {
         ),
       ]);
       const newPredictionCount = inserted.rowCount ?? 0;
-      await client.query(RUN_QUERY, [
+      const run = await client.query<{ id: string }>(RUN_QUERY, [
         courseRunId,
         asOfDate,
         this.model.modelVersion,
@@ -269,7 +296,7 @@ export class PredictionRunsService {
       ]);
       await client.query('commit');
       client.release();
-      return newPredictionCount;
+      return { runId: String(run.rows[0]?.id), newPredictionCount };
     } catch (error) {
       // A failed rollback means a broken connection: the pool drops it, and
       // the caller still gets the error that stopped the run.

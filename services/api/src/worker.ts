@@ -1,8 +1,11 @@
-// The worker process: stores queued learning events in MongoDB and runs the
-// nightly aggregation into PostgreSQL. It runs from the API image without
-// Nest and does not listen on a port.
+// The worker process: stores queued learning events in MongoDB, runs the
+// nightly aggregation into PostgreSQL and, with an API key, writes the weekly
+// summaries of each prediction run. It runs from the API image without Nest
+// and does not listen on a port.
 //
-// Reads DATABASE_URL, REDIS_URL and MONGODB_URL from the environment or a .env file.
+// Reads DATABASE_URL, REDIS_URL and MONGODB_URL, and optionally
+// ANTHROPIC_API_KEY, WEEKLY_SUMMARY_MODEL and WEEKLY_SUMMARY_MAX_LEARNERS, from
+// the environment or a .env file.
 // Example: node dist/worker.js
 import { ConsoleLogger, Logger } from '@nestjs/common';
 import { Queue, Worker } from 'bullmq';
@@ -18,6 +21,11 @@ import { createDatabase } from './database/database.module.js';
 import { DEFAULT_QUEUE_PREFIX } from './learning-events/learning-event-queue.js';
 import { LearningEventStore } from './learning-events/learning-event-store.js';
 import { startLearningEventWorker } from './learning-events/learning-event-worker.js';
+import { startWeeklySummaryWorker } from './weekly-summaries/weekly-summary-job.js';
+import {
+  AnthropicWeeklySummaryWriter,
+  createAnthropicClient,
+} from './weekly-summaries/weekly-summary-writer.js';
 
 Logger.overrideLogger(new ConsoleLogger({ json: true }));
 const logger = new Logger('Worker');
@@ -49,6 +57,19 @@ const aggregationWorker = new Worker(
     ),
   { connection: { url: config.redisUrl }, prefix: DEFAULT_QUEUE_PREFIX },
 );
+// Without an API key the summary jobs stay in the queue (ADR 0031).
+const summaryWorker =
+  config.weeklySummary === null
+    ? undefined
+    : startWeeklySummaryWorker({
+        redisUrl: config.redisUrl,
+        database: postgres.database,
+        writer: new AnthropicWeeklySummaryWriter(
+          createAnthropicClient(config.weeklySummary.apiKey),
+          config.weeklySummary.model,
+        ),
+        maxLearners: config.weeklySummary.maxLearners,
+      });
 const logRedisError = (error: Error): void => {
   logger.warn(`Redis connection error: ${error.message}`);
 };
@@ -59,7 +80,11 @@ aggregationWorker.on('failed', (job, error) => {
     `Nightly aggregation failed on attempt ${String(job?.attemptsMade)}: ${error.message}`,
   );
 });
-logger.log('Worker started.');
+logger.log(
+  config.weeklySummary === null
+    ? 'Worker started; weekly summaries are off without ANTHROPIC_API_KEY.'
+    : `Worker started; weekly summaries use ${config.weeklySummary.model}.`,
+);
 
 let stopping = false;
 async function stop(signal: string): Promise<void> {
@@ -69,7 +94,11 @@ async function stop(signal: string): Promise<void> {
   stopping = true;
   logger.log(`${signal} received; finishing the current jobs.`);
   // Closing a worker waits for the jobs it is running.
-  await Promise.all([eventWorker.close(), aggregationWorker.close()]);
+  await Promise.all([
+    eventWorker.close(),
+    aggregationWorker.close(),
+    summaryWorker?.close(),
+  ]);
   await aggregationQueue.close();
   await Promise.all([mongodb.close(), postgres.pool.end()]);
   logger.log('Worker stopped.');

@@ -45,7 +45,8 @@ describe('parseIngestRequest', () => {
     expect(fieldsOf(body)).toEqual(['events']);
   });
 
-  it.each([null, 'events', []])('rejects the body %j', (body) => {
+  // Each value sits in a row of its own: it.each spreads a bare array into arguments.
+  it.each([[null], ['events'], [[]]])('rejects the body %j', (body) => {
     expect(fieldsOf(body)).not.toHaveLength(0);
   });
 

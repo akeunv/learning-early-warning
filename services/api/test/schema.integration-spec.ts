@@ -10,6 +10,7 @@ import {
   enrollment,
   learner,
   riskPrediction,
+  weeklySummary,
 } from '../src/database/schema.js';
 import { createTestDatabase } from './support/test-database.js';
 
@@ -37,7 +38,7 @@ describe('Database schema (integration)', () => {
     await connection.pool.end();
   });
 
-  it('creates the seven domain tables, the two aggregation tables and the two prediction tables', async () => {
+  it('creates the seven domain tables, the two aggregation tables, the two prediction tables and the summary table', async () => {
     const result = await connection.database.execute<{ table_name: string }>(
       sql`select table_name from information_schema.tables
           where table_schema = 'public' order by table_name`,
@@ -54,6 +55,7 @@ describe('Database schema (integration)', () => {
       'prediction_run',
       'risk_prediction',
       'submission',
+      'weekly_summary',
     ]);
   });
 
@@ -189,5 +191,39 @@ describe('Database schema (integration)', () => {
         ).toBe('23514');
       },
     );
+  });
+
+  describe('weekly_summary', () => {
+    const summary = (riskPredictionId: string) => ({
+      riskPredictionId,
+      summary: 'No clicks in the last 7 days.',
+      model: 'claude-haiku-5-5',
+      promptVersion: 'v1',
+    });
+
+    it('rejects a second summary of the same prediction', async () => {
+      const [prediction] = await connection.database
+        .select({ id: riskPrediction.id })
+        .from(riskPrediction)
+        .limit(1);
+      const row = summary(String(prediction?.id));
+      await connection.database.insert(weeklySummary).values(row);
+
+      expect(
+        await errorCodeOf(
+          connection.database.insert(weeklySummary).values(row),
+        ),
+      ).toBe('23505');
+    });
+
+    it('rejects a summary of a prediction that does not exist', async () => {
+      expect(
+        await errorCodeOf(
+          connection.database
+            .insert(weeklySummary)
+            .values(summary('90000000-0000-4000-8000-000000000009')),
+        ),
+      ).toBe('23503');
+    });
   });
 });

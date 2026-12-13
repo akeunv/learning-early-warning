@@ -12,5 +12,7 @@ infra
 .github
 docs
 **/*.md
+# The weekly summary prompt is a contract file that the worker reads at start.
+!contracts/**/*.md
 **/.env
 **/.env.*

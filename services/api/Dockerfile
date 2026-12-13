@@ -31,9 +31,13 @@ COPY services/api/package.json services/api/
 RUN npm ci --omit=dev --workspace services/api --ignore-scripts \
   && npm cache clean --force \
   && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+# The standardwebhooks 1.3.0 package ships without its MIT license file. This copy comes from the
+# libraries/v1.3.0 tag of its source repository; replace it when the package version changes.
+COPY --chmod=644 services/api/third-party/standardwebhooks/LICENSE node_modules/standardwebhooks/LICENSE
 COPY --from=build /app/services/api/dist services/api/dist
 COPY services/api/drizzle services/api/drizzle
-# The API and the worker read the event schema, and the model service the model schema, from here at start.
+# The API and the worker read the event schema, the model service the model schema, and the
+# worker and the model service the weekly summary contract and prompt, from here at start.
 COPY contracts contracts
 WORKDIR /app/services/api
 USER node

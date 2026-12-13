@@ -56,7 +56,8 @@ describe('checkLearningEvent', () => {
     },
   );
 
-  it.each([null, 'event', 42, []])(
+  // Each value sits in a row of its own: it.each spreads a bare array into arguments.
+  it.each([[null], ['event'], [42], [[]]])(
     'rejects %j, which is not an object',
     (value) => {
       expect(checkLearningEvent(value).valid).toBe(false);

@@ -29,6 +29,13 @@
       "when": 1797043539715,
       "tag": "0003_at_risk_learner_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797127966177,
+      "tag": "0004_weekly_summary",
+      "breakpoints": true
     }
   ]
 }

@@ -42,7 +42,7 @@ const logger = new Logger('LearningEventQueue');
 /** Redis did not answer in time; the API turns this into 503. */
 export class QueueUnavailableError extends Error {
   constructor(cause?: unknown) {
-    super('The learning event queue is not reachable.', { cause });
+    super('The queue is not reachable.', { cause });
   }
 }
 
@@ -154,7 +154,13 @@ export async function pingQueue(queue: LearningEventQueue): Promise<void> {
   }
 }
 
-async function waitUntilReady(queue: LearningEventQueue): Promise<void> {
+/**
+ * Waits for the queue's Redis connection for READY_TIMEOUT_MS at most, and
+ * throws QueueUnavailableError after that. Other queues use it too.
+ */
+export async function waitUntilReady(
+  queue: Pick<Queue, 'waitUntilReady'>,
+): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
