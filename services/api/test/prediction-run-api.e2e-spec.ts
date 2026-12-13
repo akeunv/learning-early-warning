@@ -4,6 +4,7 @@ import type { INestApplication } from '@nestjs/common';
 import { asc, eq } from 'drizzle-orm';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
+import { inject } from 'vitest';
 import {
   createDatabase,
   type DatabaseConnection,
@@ -22,8 +23,10 @@ import {
   riskReasons,
   riskScore,
 } from '../src/model-service/risk-model.js';
+import { openWeeklySummaryQueue } from '../src/weekly-summaries/weekly-summary-job.js';
 import { ids, insertFixtures } from './support/fixtures.js';
 import { createModelServiceTestApp } from './support/model-service-test-app.js';
+import { testQueuePrefix } from './support/test-app.js';
 import { createTestDatabase } from './support/test-database.js';
 
 const model = (
@@ -59,6 +62,7 @@ describe('Prediction run API (e2e)', () => {
   let app: INestApplication<App>;
   let connection: DatabaseConnection;
   let databaseUrl: string;
+  const queuePrefix = testQueuePrefix();
 
   beforeAll(async () => {
     databaseUrl = await createTestDatabase();
@@ -142,7 +146,9 @@ describe('Prediction run API (e2e)', () => {
         aggregated('2026-04-11', 'succeeded'),
         aggregated('2026-02-28', 'failed'),
       ]);
-    app = await createModelServiceTestApp(databaseUrl, model, NOW);
+    app = await createModelServiceTestApp(databaseUrl, model, NOW, {
+      queuePrefix,
+    });
   });
 
   afterAll(async () => {
@@ -358,6 +364,7 @@ describe('Prediction run API (e2e)', () => {
         databaseUrl,
         model,
         new Date('2026-02-20T12:00:00Z'),
+        { queuePrefix },
       );
     });
 
@@ -448,6 +455,51 @@ describe('Prediction run API (e2e)', () => {
       expect(
         await connection.database.select().from(predictionRun),
       ).toHaveLength(5);
+    });
+  });
+
+  // Runs last, because the run without Redis adds a run record.
+  describe('weekly summary job', () => {
+    it('adds a job for every run, with the run record ID as the job ID', async () => {
+      const queue = openWeeklySummaryQueue(inject('redisUrl'), queuePrefix);
+      try {
+        const runs = await connection.database
+          .select({ id: predictionRun.id })
+          .from(predictionRun);
+        const jobs = await queue.getJobs(['waiting']);
+
+        expect(runs.length).toBeGreaterThan(0);
+        expect(jobs.map((job) => [job.id, job.data]).sort()).toEqual(
+          runs.map((run) => [run.id, { predictionRunId: run.id }]).sort(),
+        );
+      } finally {
+        await queue.obliterate({ force: true });
+        await queue.close();
+      }
+    });
+
+    it('finishes the run when Redis does not answer', async () => {
+      const offlineApp = await createModelServiceTestApp(
+        databaseUrl,
+        model,
+        NOW,
+        { redisUrl: 'redis://127.0.0.1:1' },
+      );
+      try {
+        const before = await connection.database
+          .select({ id: predictionRun.id })
+          .from(predictionRun);
+        await request(offlineApp.getHttpServer())
+          .post('/prediction-runs')
+          .send({ courseRunId: ids.openRun, asOfDate: AS_OF_DATE })
+          .expect(200);
+        const after = await connection.database
+          .select({ id: predictionRun.id })
+          .from(predictionRun);
+        expect(after).toHaveLength(before.length + 1);
+      } finally {
+        await offlineApp.close();
+      }
     });
   });
 });

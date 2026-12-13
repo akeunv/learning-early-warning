@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:learning-early-warning:contract:weekly-summary:v1:output",
+  "title": "Weekly summary output, version 1",
+  "description": "The response of the LLM provider for one risk prediction. The summary job stores the summary only when the response passes this schema, lengths included; the schema sent to the provider leaves out the string lengths, which the provider does not accept.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary"],
+  "properties": {
+    "summary": {
+      "description": "One or two sentences in English for the tutor, about the learner's activity and risk.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400
+    }
+  }
+}

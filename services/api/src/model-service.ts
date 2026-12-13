@@ -2,7 +2,7 @@
 // probes and metrics (ADR 0021). It runs from the API image as a process of
 // its own.
 //
-// Reads DATABASE_URL, OBJECT_STORAGE_DIR, RISK_MODEL_VERSION and PORT (default
+// Reads DATABASE_URL, REDIS_URL, OBJECT_STORAGE_DIR, RISK_MODEL_VERSION and PORT (default
 // 3001) from the environment or a .env file.
 // Example: node dist/model-service.js
 import { ConsoleLogger, Logger } from '@nestjs/common';

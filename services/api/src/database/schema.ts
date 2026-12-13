@@ -251,3 +251,22 @@ export const riskPrediction = pgTable(
     ),
   ],
 );
+
+/**
+ * At most one weekly summary per risk prediction, which the summary job writes
+ * (ADR 0034). The unique key on the prediction ID also serves the join of the
+ * at-risk learner list.
+ */
+export const weeklySummary = pgTable('weekly_summary', {
+  id: id(),
+  riskPredictionId: uuid('risk_prediction_id')
+    .notNull()
+    .unique()
+    .references(() => riskPrediction.id),
+  summary: text('summary').notNull(),
+  /** The model that the provider reports for the response. */
+  model: text('model').notNull(),
+  /** The version of contracts/weekly-summary/ that produced the summary (ADR 0033). */
+  promptVersion: text('prompt_version').notNull(),
+  createdAt: timestampWithZone('created_at').notNull().defaultNow(),
+});

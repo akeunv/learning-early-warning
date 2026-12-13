@@ -122,8 +122,14 @@ services:
     environment:
       <<: *api-environment
       MONGODB_URL: mongodb://app:${MONGODB_PASSWORD:?Set MONGODB_PASSWORD in .env}@mongodb:27017/learning_early_warning?authSource=admin
+      # Empty when unset: the worker then writes no weekly summaries (docs/adr/0031).
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      WEEKLY_SUMMARY_MODEL: ${WEEKLY_SUMMARY_MODEL:-}
+      WEEKLY_SUMMARY_MAX_LEARNERS: ${WEEKLY_SUMMARY_MAX_LEARNERS:-}
     restart: unless-stopped
-    # Stopping waits for the jobs in progress (SIGTERM closes the workers).
+    # Stopping waits up to 30 s for the jobs in progress (SIGTERM closes the
+    # workers). A weekly summary job cut off here runs again and skips the
+    # summaries already written (docs/adr/0032).
     stop_grace_period: 30s
     depends_on:
       migrate:
@@ -137,10 +143,11 @@ services:
     <<: *api-runtime
     profiles: [model]
     command: [node, dist/model-service.js]
-    # The model service uses PostgreSQL and the model files only, so it gets
-    # neither the Redis nor the MongoDB password.
+    # The model service uses PostgreSQL, the model files and Redis, where it
+    # adds a weekly summary job after each run; it gets no MongoDB password.
+    # A run still succeeds while Redis is down (docs/adr/0032).
     environment:
-      DATABASE_URL: *database-url
+      <<: *api-environment
       OBJECT_STORAGE_DIR: /data
       # Empty when unset, so that the stack without the profile still starts;
       # the model service then stops with "RISK_MODEL_VERSION is required."

@@ -99,6 +99,7 @@ describe('parseWorkerConfig', () => {
       databaseUrl: DATABASE_URL,
       redisUrl: REDIS_URL,
       mongodbUrl: MONGODB_URL,
+      weeklySummary: null,
     });
   });
 
@@ -129,13 +130,73 @@ describe('parseWorkerConfig', () => {
       /REDIS_URL is required/,
     );
   });
+
+  describe('weekly summary settings', () => {
+    const base = { DATABASE_URL, REDIS_URL, MONGODB_URL };
+    const ANTHROPIC_API_KEY = 'sk-ant-not-a-secret';
+
+    it.each([
+      ['not set', undefined],
+      ['empty', ''],
+    ])('turns the summaries off when ANTHROPIC_API_KEY is %s', (_case, key) => {
+      expect(
+        parseWorkerConfig({
+          ...base,
+          ANTHROPIC_API_KEY: key,
+          WEEKLY_SUMMARY_MAX_LEARNERS: 'abc',
+        }).weeklySummary,
+      ).toBeNull();
+    });
+
+    it('uses the default model and number of learners with a key', () => {
+      expect(
+        parseWorkerConfig({ ...base, ANTHROPIC_API_KEY }).weeklySummary,
+      ).toEqual({
+        apiKey: ANTHROPIC_API_KEY,
+        model: 'claude-haiku-5-5',
+        maxLearners: 50,
+      });
+    });
+
+    it('reads WEEKLY_SUMMARY_MODEL and WEEKLY_SUMMARY_MAX_LEARNERS', () => {
+      expect(
+        parseWorkerConfig({
+          ...base,
+          ANTHROPIC_API_KEY,
+          WEEKLY_SUMMARY_MODEL: 'claude-sonnet-5-5',
+          WEEKLY_SUMMARY_MAX_LEARNERS: '200',
+        }).weeklySummary,
+      ).toEqual({
+        apiKey: ANTHROPIC_API_KEY,
+        model: 'claude-sonnet-5-5',
+        maxLearners: 200,
+      });
+    });
+
+    it.each(['0', '201', '1.5', 'abc', '-1', ' 50'])(
+      'rejects WEEKLY_SUMMARY_MAX_LEARNERS=%j without echoing the key',
+      (value) => {
+        const environment = {
+          ...base,
+          ANTHROPIC_API_KEY,
+          WEEKLY_SUMMARY_MAX_LEARNERS: value,
+        };
+        expect(() => parseWorkerConfig(environment)).toThrow(
+          'WEEKLY_SUMMARY_MAX_LEARNERS must be an integer from 1 to 200.',
+        );
+        expect(() => parseWorkerConfig(environment)).not.toThrow(
+          /sk-ant-not-a-secret/,
+        );
+      },
+    );
+  });
 });
 
 describe('parseModelServiceConfig', () => {
   const OBJECT_STORAGE_DIR = '/data';
   const RISK_MODEL_VERSION = '2026-12-10.1';
 
-  it('reads the four settings and ignores REDIS_URL', () => {
+  it('reads the five settings', () => {
     expect(
       parseModelServiceConfig({
         PORT: '4001',
@@ -147,6 +208,7 @@ describe('parseModelServiceConfig', () => {
     ).toEqual({
       port: 4001,
       databaseUrl: DATABASE_URL,
+      redisUrl: REDIS_URL,
       objectStorageDir: OBJECT_STORAGE_DIR,
       riskModelVersion: RISK_MODEL_VERSION,
     });
@@ -156,26 +218,30 @@ describe('parseModelServiceConfig', () => {
     expect(
       parseModelServiceConfig({
         DATABASE_URL,
+        REDIS_URL,
         OBJECT_STORAGE_DIR,
         RISK_MODEL_VERSION,
       }).port,
     ).toBe(3001);
   });
 
-  it.each(['OBJECT_STORAGE_DIR', 'RISK_MODEL_VERSION', 'DATABASE_URL'])(
-    'rejects a missing %s',
-    (name) => {
-      const environment: Record<string, string> = {
-        DATABASE_URL,
-        OBJECT_STORAGE_DIR,
-        RISK_MODEL_VERSION,
-      };
-      environment[name] = '';
-      expect(() => parseModelServiceConfig(environment)).toThrow(
-        `${name} is required.`,
-      );
-    },
-  );
+  it.each([
+    'OBJECT_STORAGE_DIR',
+    'RISK_MODEL_VERSION',
+    'DATABASE_URL',
+    'REDIS_URL',
+  ])('rejects a missing %s', (name) => {
+    const environment: Record<string, string> = {
+      DATABASE_URL,
+      REDIS_URL,
+      OBJECT_STORAGE_DIR,
+      RISK_MODEL_VERSION,
+    };
+    environment[name] = '';
+    expect(() => parseModelServiceConfig(environment)).toThrow(
+      `${name} is required.`,
+    );
+  });
 
   it.each(['2026-12-10.', 'Upper', '../2026-12-10.1', 'a/b', '-start'])(
     'rejects RISK_MODEL_VERSION=%j, which is not a model version name',
@@ -183,6 +249,7 @@ describe('parseModelServiceConfig', () => {
       expect(() =>
         parseModelServiceConfig({
           DATABASE_URL,
+          REDIS_URL,
           OBJECT_STORAGE_DIR,
           RISK_MODEL_VERSION: version,
         }),
@@ -241,6 +308,7 @@ describe('loadAppConfig', () => {
     writeFileSync(
       envFilePath,
       `DATABASE_URL=${DATABASE_URL}
+REDIS_URL=${REDIS_URL}
 OBJECT_STORAGE_DIR=/data
 `,
     );
@@ -249,6 +317,7 @@ OBJECT_STORAGE_DIR=/data
     ).toEqual({
       port: 3001,
       databaseUrl: DATABASE_URL,
+      redisUrl: REDIS_URL,
       objectStorageDir: '/data',
       riskModelVersion: 'v1',
     });
@@ -265,6 +334,7 @@ REDIS_URL=${REDIS_URL}
       databaseUrl: DATABASE_URL,
       redisUrl: REDIS_URL,
       mongodbUrl: MONGODB_URL,
+      weeklySummary: null,
     });
   });
 });

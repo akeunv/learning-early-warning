@@ -127,10 +127,11 @@ services:
   model:
     <<: *api-runtime
     command: [node, dist/model-service.js]
-    # The model service uses PostgreSQL and the model files only, so it gets
-    # neither the Redis nor the MongoDB password.
+    # The model service uses PostgreSQL, the model files and Redis, where it
+    # adds a weekly summary job after each run; it gets no MongoDB password.
+    # A run still succeeds while Redis is down (docs/adr/0032).
     environment:
-      DATABASE_URL: *database-url
+      <<: *api-environment
       OBJECT_STORAGE_DIR: /data
       # Quoted, so that YAML keeps a version such as 1.10 as text.
       RISK_MODEL_VERSION: "${risk_model_version}"

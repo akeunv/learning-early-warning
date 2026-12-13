@@ -34,9 +34,9 @@ export async function seedDatabase(
 
     if (options.reset) {
       await transaction.execute(
-        // The aggregation and prediction tables go too: their rows refer to the
-        // learners, enrollments and materials removed here.
-        sql`truncate table prediction_run, risk_prediction, daily_activity, aggregation_run, submission, assessment, material, enrollment, learner, course_run, course`,
+        // The aggregation, prediction and summary tables go too: their rows
+        // refer to the learners, enrollments and materials removed here.
+        sql`truncate table weekly_summary, prediction_run, risk_prediction, daily_activity, aggregation_run, submission, assessment, material, enrollment, learner, course_run, course`,
       );
     } else {
       const [existing] = await transaction

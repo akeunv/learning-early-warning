@@ -1,0 +1,11 @@
+{
+  "features": {
+    "days_since_start": 7,
+    "click_count_total": 340,
+    "active_day_count": 6,
+    "click_count_last_7_days": 340,
+    "days_since_last_activity": 1
+  },
+  "riskScore": 0.5,
+  "riskReasons": []
+}
