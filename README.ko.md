@@ -9,6 +9,30 @@ Learning Early Warning은 온라인 강좌의 튜터가 도움이 필요할 수 
 
 교육과 포트폴리오 목적의 개인 프로젝트이며, 서비스 안의 학습자와 활동은 합성 데이터입니다.
 
+## 데모
+
+아래 녹화는 로컬 docker compose 스택에서 학습 이벤트 적재부터 튜터 목록까지 서비스를 실행하는
+과정을 보여 줍니다. 입력은 개설 C105 2026J의 합성 학습 이벤트 2주치입니다. 화면의 위 창에서는 명령을
+실행하고, 아래 창에는 작업자의 로그가 나옵니다. 위 창의 주석 `# 1.`부터 `# 5.`까지는 아래 목록의
+단계 번호입니다. 작업자가 주간 요약을 쓰는 약 70초의 대기는 잘라 냈습니다.
+
+![터미널 녹화: 클라이언트가 학습 이벤트를 보내고, 날마다 집계한 뒤 예측을 실행하면 작업자가 주간 요약을 쓰고, 튜터 목록과 운영자 API에 결과가 나옵니다](docs/demo/end-to-end.gif)
+
+1. **학습 이벤트 적재**: 클라이언트가 2026-11-05부터 2026-11-18까지의 이벤트 5,309건을 한 번에
+   최대 100건씩, 요청 54번으로 `POST /learning-events`에 보냅니다. API는 이벤트를 큐에 넣고,
+   작업자가 큐의 이벤트를 MongoDB에
+   저장합니다([ADR 0011](docs/adr/0011-learning-event-queue.ko.md)). 이어서 운영자 API로 큐에 남은
+   작업이 없는 것을 확인합니다.
+2. **야간 집계**: 밤마다 실행되는 집계 명령을 14일 각각에 한 번씩 실행해, 날짜별 활동을
+   `daily_activity`에 기록합니다([ADR 0015](docs/adr/0015-nightly-aggregation.ko.md)).
+3. **예측과 주간 요약**: 모델 서비스가 컷오프 날짜 2026-11-19, 곧 개설 49일째로 이 개설의
+   예측을 실행하고 주간 요약 작업을 큐에 넣습니다. 이어서 작업자가 요약을 씁니다. 요약을 쓰는 방식은
+   [주간 요약](#주간-요약)에 있습니다.
+4. **튜터 목록**: 튜터의 주의 학습자 목록에서 처음 두 학습자의 위험 점수, 위험 이유, 주간
+   요약을 보여 줍니다.
+5. **운영자 API**: 방금 끝난 예측 실행을 운영자 API로 확인합니다. 운영자 API의 엔드포인트는
+   [운영자 API](#운영자-api)에 있습니다.
+
 ## 구성도
 
 ## 컴포넌트
@@ -81,6 +105,37 @@ Parquet 파일이 모두 있으면, 다시 실행해도 내려받거나 바꾸�
 서비스는 예측 실행과 예측의 수를 `GET /metrics`에서 Prometheus 텍스트 형식으로
 제공합니다([ADR 0025](docs/adr/0025-model-service-metrics.ko.md)).
 
+### 주간 요약
+
+튜터 목록의 학습자에게는 LLM이 쓴 한두 문장의 요약이 붙습니다. LLM은 위험 예측 하나에 기록된 값을
+보고 쓰며, 튜터는 이 문장으로 위험 점수의 이유를 읽습니다.
+
+- **예측과 분리**: 모델 서비스는 예측 실행이 성공하면 BullMQ 큐 `weekly-summary`에 작업 하나를 넣고,
+  작업자가 요약을 씁니다([ADR 0032](docs/adr/0032-weekly-summary-job.ko.md)). LLM 제공자가 느리거나
+  응답하지 않으면 요약만 늦어지거나 빠지고, 예측과 튜터 목록은 영향을 받지 않습니다. Redis가
+  응답하지 않아도 예측 실행은 성공하고 경고 로그만 남습니다.
+- **재시도와 비용 상한**: 호출 단위로는 SDK가 30초 시간 제한과 두 번의 재시도를, 작업 단위로는
+  BullMQ가 30초·60초 간격의 재실행 두 번을 맡습니다. 재실행은 이미 요약이 있는 예측을 건너뛰므로
+  같은 요약에 비용이 두 번 들지 않습니다. 요약 대상은 위험 점수 0.5(튜터 목록의 기본 기준) 이상인
+  학습자를 점수 순으로, 실행마다 최대 `WEEKLY_SUMMARY_MAX_LEARNERS`(기본 50)명입니다.
+- **교체 가능한 제공자**: Anthropic TypeScript SDK로 Messages API를 호출하는 구현을 인터페이스
+  `WeeklySummaryWriter` 뒤에 두었습니다. 기본 모델은 Claude Haiku
+  5.5입니다([ADR 0031](docs/adr/0031-weekly-summary-writer.ko.md)).
+- **개인정보 최소화**: 요청에는 학습자 ID나 이름이 없습니다. 특성 값 다섯 개(그중
+  하나가 개설 시작부터 센 날 수), 위험 점수, 위험 이유만 보냅니다.
+- **출력 검증과 추적**: 프롬프트와 입력·출력 JSON Schema는 버전을 매긴 요약 계약
+  `contracts/weekly-summary/`에 있습니다([ADR 0033](docs/adr/0033-weekly-summary-contract.ko.md)).
+  출력 스키마를 통과한 응답만 저장합니다. 거절되거나 검사에 실패한 응답은 다시 호출해도 결과가 같을
+  가능성이 커서 재시도하지 않고, 그 학습자는 요약 없이 목록에 나옵니다. 요약은 모델 이름, 계약
+  버전과 함께 `weekly_summary` 테이블에 저장되고, 튜터 목록은 `weeklySummary` 필드에 LLM이 쓴 글임을
+  표시합니다([ADR 0034](docs/adr/0034-weekly-summary-storage.ko.md)).
+
+2026-12-13 로컬 스택에서 합성 데이터로 실행했을 때, 요약 50개를 약 72초에 만들었고 토큰은 입력
+48,750개, 출력 4,138개였습니다.
+
+API 키 `ANTHROPIC_API_KEY`는 로컬 `.env`에만 둡니다. AWS 실행 층에 키를 전달하려면 지금 없는 비밀
+저장소와 권한이 필요하므로, AWS 배포는 요약 없이 실행됩니다.
+
 ## 설계 결정
 
 설계 결정은 `docs/adr/`에 아키텍처 결정 기록(ADR)으로 남깁니다.
@@ -93,7 +148,7 @@ Parquet 파일이 모두 있으면, 다시 실행해도 내려받거나 바꾸�
 - [ADR 0006: API 컨테이너 이미지 - 권한 없이 실행하는 Debian slim 기반 최소 이미지](docs/adr/0006-api-container-image.ko.md)
 - [ADR 0007: API 컨테이너 이미지 스캔 - 병합 전에 내보낸 이미지를 Trivy로 스캔](docs/adr/0007-api-image-scan.ko.md)
 - [ADR 0008: Terraform 상태 - 기반 층이 만드는 S3 버킷, 로컬 상태에서 시작](docs/adr/0008-terraform-state-storage.ko.md)
-- [ADR 0009: CI 이미지 게시 - `main` 브랜치만 신뢰하는 GitHub OIDC 역할](docs/adr/0009-ci-image-publishing.ko.md)
+- [ADR 0009: CI 이미지 게시 - main 브랜치만 신뢰하는 GitHub OIDC 역할](docs/adr/0009-ci-image-publishing.ko.md)
 - [ADR 0010: 실행 층 - 기본 VPC의 EC2 인스턴스 한 대, Session Manager로만 접속](docs/adr/0010-runtime-host-and-access.ko.md)
 - [ADR 0011: 학습 이벤트 적재 - API와 MongoDB 사이의 BullMQ 큐](docs/adr/0011-learning-event-queue.ko.md)
 - [ADR 0012: 학습 이벤트 적재 - 클라이언트의 이벤트 ID로 멱등 처리](docs/adr/0012-learning-event-idempotency.ko.md)
@@ -115,6 +170,10 @@ Parquet 파일이 모두 있으면, 다시 실행해도 내려받거나 바꾸�
 - [ADR 0028: 데이터 층 - 실행 층을 삭제해도 유지되는 EBS 볼륨](docs/adr/0028-data-volume.ko.md)
 - [ADR 0029: 실행 층 - 사용자 데이터로 전달하는 모델 파일](docs/adr/0029-model-file-delivery.ko.md)
 - [ADR 0030: 운영자 API - 읽기 전용 상태 엔드포인트](docs/adr/0030-operator-api.ko.md)
+- [ADR 0031: 요약 작성기 - Anthropic SDK 호출을 인터페이스로 분리](docs/adr/0031-weekly-summary-writer.ko.md)
+- [ADR 0032: 주간 요약 작업 - 예측 실행마다 큐에 넣은 작업 하나를 작업자가 실행](docs/adr/0032-weekly-summary-job.ko.md)
+- [ADR 0033: 요약 계약 - 프롬프트와 형식은 파일로, 응답은 저장 전에 검사](docs/adr/0033-weekly-summary-contract.ko.md)
+- [ADR 0034: 주간 요약 저장 - 위험 예측별 테이블에 두고 튜터 목록에 표시](docs/adr/0034-weekly-summary-storage.ko.md)
 
 ## 빌드와 실행
 
@@ -173,13 +232,17 @@ API는 환경 변수와, API가 시작하는 폴더의 `.env` 파일에서 설�
 | `REDIS_URL` | 없음, 필수 | `redis://` 또는 `rediss://` 연결 URL |
 
 작업자도 같은 방식으로, 곧 환경 변수와 작업자가 시작하는 폴더의 `.env` 파일에서 설정을 읽고, 시작할
-때 설정을 검사합니다. 작업자는 요청을 받는 포트가 없으므로 `PORT` 설정이 없습니다.
+때 설정을 검사합니다. 작업자는 요청을 받는 포트가 없으므로 `PORT` 설정이 없습니다. 마지막 세 설정은
+주간 요약의 설정이며, `ANTHROPIC_API_KEY`가 없으면 작업자는 요약을 쓰지 않습니다.
 
 | 설정 | 기본값 | 값 |
 | --- | --- | --- |
 | `DATABASE_URL` | 없음, 필수 | `postgres://` 또는 `postgresql://` 연결 URL |
 | `REDIS_URL` | 없음, 필수 | `redis://` 또는 `rediss://` 연결 URL |
 | `MONGODB_URL` | 없음, 필수 | `mongodb://` 또는 `mongodb+srv://` 연결 URL |
+| `ANTHROPIC_API_KEY` | 없음 | Anthropic API 키. 요약 하나마다 유료 API 호출 한 번 |
+| `WEEKLY_SUMMARY_MODEL` | `claude-haiku-5-5` | 요약을 쓰는 모델 |
+| `WEEKLY_SUMMARY_MAX_LEARNERS` | `50` | 예측 실행 하나의 최대 요약 수. 1부터 200까지의 정수 |
 
 학습자 API는 경로로 학습자를 지정합니다. 요청 본문은 JSON이고, 모든 에러는
 `application/problem+json`으로
@@ -249,6 +312,7 @@ curl -X POST http://127.0.0.1:3001/prediction-runs \
 | --- | --- | --- |
 | `PORT` | `3001` | 모델 서비스가 요청을 받는 포트. 1부터 65535까지의 정수 |
 | `DATABASE_URL` | 없음, 필수 | `postgres://` 또는 `postgresql://` 연결 URL |
+| `REDIS_URL` | 없음, 필수 | `redis://` 또는 `rediss://` 연결 URL. 주간 요약 작업을 넣는 데 씀 |
 | `OBJECT_STORAGE_DIR` | 없음, 필수 | `models/risk/<모델 버전>/model.json`이 있는 객체 저장소 폴더 |
 | `RISK_MODEL_VERSION` | 없음, 필수 | 불러올 모델 버전. 예: `2026-12-10.1` |
 
@@ -264,9 +328,27 @@ curl -X POST http://127.0.0.1:3001/prediction-runs \
 
 | API 엔드포인트 | 결과 |
 | --- | --- |
-| `GET /course-runs/{courseRunId}/at-risk-learners` | 가장 최근 예측 실행에서 위험 점수가 `minRiskScore`(기본 0.5) 이상인 학습자를 점수가 높은 순으로 최대 `limit`명(기본 50, 최대 200), 위험 점수와 위험 이유와 함께 |
+| `GET /course-runs/{courseRunId}/at-risk-learners` | 가장 최근 예측 실행에서 위험 점수가 `minRiskScore`(기본 0.5) 이상인 학습자를 점수가 높은 순으로 최대 `limit`명(기본 50, 최대 200), 위험 점수, 위험 이유, 주간 요약과 함께 |
 
-개설에 아직 예측이 없으면 목록은 비어 있고, `asOfDate`와 `modelVersion`은 `null`입니다.
+개설에 아직 예측이 없으면 목록은 비어 있고, `asOfDate`와 `modelVersion`은 `null`입니다. 학습자마다
+`weeklySummary`는 작업자가 그 예측의 요약을 쓰기 전까지 `null`입니다. 쓴 요약에는 다음 필드가
+있습니다.
+
+| 필드 | 값 |
+| --- | --- |
+| `text` | 요약 |
+| `generatedBy` | `llm`. LLM이 쓴 글이라는 표시 |
+| `model` | 제공자가 응답에 적은 모델 |
+| `generatedAt` | 작업자가 요약을 저장한 시각 |
+
+스택을 시작하기 전에 `.env`에 `ANTHROPIC_API_KEY`를 적으면, 작업자는 예측 실행마다 요약을 쓰고 작업
+하나에 로그 한 줄을 남깁니다. 이 줄에는 실행 기록 ID와, 쓴 요약, 이미 있던 요약, 거절, 형식 오류의
+수가 담깁니다. 거절이나 형식 오류인 응답을 받은 학습자는 요약 없이 남습니다. 다음 명령은 실행 하나의
+작업을 다시 넣으며, 작업은 아직 없는 요약만 씁니다.
+
+```bash
+docker compose exec worker node dist/cli/summarize.js --prediction-run <실행 기록 ID>  # 실행 하나의 요약 작업을 다시 넣기
+```
 
 ## AWS 배포
 
@@ -553,10 +635,10 @@ curl -s http://127.0.0.1:3001/operator/model                      # 불러온 �
 이 프로젝트는 다음 오픈 소스 소프트웨어 위에 만들어졌습니다. 각 프로젝트를 만들고 관리하는 분들께
 감사드립니다.
 
-- **서비스**: Ajv, ajv-formats, BullMQ, class-transformer, class-validator, Drizzle ORM,
-  ioredis, MongoDB Node.js Driver, NestJS와 Express, Node.js, node-postgres, prom-client, RxJS,
-  MongoDB® Community Server 9.0, PostgreSQL, Redis® Open Source 8.12 (MongoDB와 Redis는 공식
-  컨테이너 이미지를 고치지 않고 씁니다)
+- **서비스**: Ajv, ajv-formats, Anthropic TypeScript SDK, BullMQ, class-transformer,
+  class-validator, Drizzle ORM, ioredis, MongoDB Node.js Driver, NestJS와 Express, Node.js,
+  node-postgres, prom-client, RxJS, MongoDB® Community Server 9.0, PostgreSQL, Redis® Open Source
+  8.12 (MongoDB와 Redis는 공식 컨테이너 이미지를 고치지 않고 씁니다)
 - **위험 모델 학습**: Apache Arrow (PyArrow), NumPy, pandas, Python, python-dotenv,
   scikit-learn, uv
 - **테스트와 검사**: Drizzle Kit, ESLint, gitleaks, jsonschema, lychee, markdownlint-cli2,
@@ -583,6 +665,7 @@ Parquet로 바꾸고, `train` 명령이 그 표로 학습 특성을 계산합니
 
 ### 상표
 
+- **Anthropic, Claude**: Anthropic, PBC의 상표입니다.
 - **Amazon Web Services, AWS**: Amazon.com, Inc. 또는 그 계열사의 상표입니다.
 - **k6**: Grafana Labs의 상표입니다.
 - **MongoDB**: MongoDB, Inc.의 등록 상표입니다.
