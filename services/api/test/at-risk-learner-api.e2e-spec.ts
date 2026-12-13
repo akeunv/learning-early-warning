@@ -11,6 +11,7 @@ import {
   learner,
   predictionRun,
   riskPrediction,
+  weeklySummary,
 } from '../src/database/schema.js';
 import { ids, insertFixtures } from './support/fixtures.js';
 import { createTestApp } from './support/test-app.js';
@@ -27,6 +28,9 @@ const reasons = [
   { feature: 'click_count_total' as const, value: 0 },
   { feature: 'active_day_count' as const, value: 0 },
 ];
+
+const SUMMARY_MODEL = 'claude-haiku-5-5-20261201';
+const SUMMARY_CREATED_AT = '2026-02-15T05:10:00.123Z';
 
 /** Learners of the open run, besides the fixtures, ordered by ID. */
 const extraLearners = [
@@ -78,60 +82,103 @@ describe('At-risk learner API (e2e)', () => {
       riskReasons: reasons,
       predictedAt: new Date(predictedAt),
     });
-    await database.insert(riskPrediction).values([
-      // An older week: never in the list.
-      prediction(
-        ids.activeLearner,
-        '2026-02-08',
-        'v1',
-        0.99,
-        '2026-02-08T03:00:00Z',
-      ),
-      // The latest week, with v1 and v2. The v1 row carries the later
-      // predicted_at, but the run records say that v2 ran last, and the list
-      // follows the run records.
-      prediction(
-        ids.activeLearner,
-        '2026-02-15',
-        'v1',
-        0.95,
-        '2026-02-15T06:00:00Z',
-      ),
-      prediction(
-        ids.activeLearner,
-        '2026-02-15',
-        'v2',
-        0.7,
-        '2026-02-15T05:00:00Z',
-      ),
-      prediction(
-        ids.submittingLearner,
-        '2026-02-15',
-        'v2',
-        0.9,
-        '2026-02-15T05:00:00Z',
-      ),
-      prediction(
-        extraLearners[2] ?? '',
-        '2026-02-15',
-        'v2',
-        0.6,
-        '2026-02-15T05:00:00Z',
-      ),
-      prediction(
-        extraLearners[0] ?? '',
-        '2026-02-15',
-        'v2',
-        0.6,
-        '2026-02-15T05:00:00Z',
-      ),
-      prediction(
-        extraLearners[1] ?? '',
-        '2026-02-15',
-        'v2',
-        0.3,
-        '2026-02-15T05:00:00Z',
-      ),
+    const predictions = await database
+      .insert(riskPrediction)
+      .values([
+        // An older week: never in the list.
+        prediction(
+          ids.activeLearner,
+          '2026-02-08',
+          'v1',
+          0.99,
+          '2026-02-08T03:00:00Z',
+        ),
+        // The latest week, with v1 and v2. The v1 row carries the later
+        // predicted_at, but the run records say that v2 ran last, and the list
+        // follows the run records.
+        prediction(
+          ids.activeLearner,
+          '2026-02-15',
+          'v1',
+          0.95,
+          '2026-02-15T06:00:00Z',
+        ),
+        prediction(
+          ids.activeLearner,
+          '2026-02-15',
+          'v2',
+          0.7,
+          '2026-02-15T05:00:00Z',
+        ),
+        prediction(
+          ids.submittingLearner,
+          '2026-02-15',
+          'v2',
+          0.9,
+          '2026-02-15T05:00:00Z',
+        ),
+        prediction(
+          extraLearners[2] ?? '',
+          '2026-02-15',
+          'v2',
+          0.6,
+          '2026-02-15T05:00:00Z',
+        ),
+        prediction(
+          extraLearners[0] ?? '',
+          '2026-02-15',
+          'v2',
+          0.6,
+          '2026-02-15T05:00:00Z',
+        ),
+        prediction(
+          extraLearners[1] ?? '',
+          '2026-02-15',
+          'v2',
+          0.3,
+          '2026-02-15T05:00:00Z',
+        ),
+      ])
+      .returning({
+        id: riskPrediction.id,
+        learnerId: riskPrediction.learnerId,
+        asOfDate: riskPrediction.asOfDate,
+        modelVersion: riskPrediction.modelVersion,
+      });
+    const predictionId = (
+      learnerId: string,
+      asOfDate: string,
+      modelVersion: string,
+    ) =>
+      String(
+        predictions.find(
+          (row) =>
+            row.learnerId === learnerId &&
+            row.asOfDate === asOfDate &&
+            row.modelVersion === modelVersion,
+        )?.id,
+      );
+    // One summary on the latest run's list, and one of the v1 run that the
+    // last test brings back. The older week's prediction has none.
+    await database.insert(weeklySummary).values([
+      {
+        riskPredictionId: predictionId(
+          ids.submittingLearner,
+          '2026-02-15',
+          'v2',
+        ),
+        summary: 'No clicks in the last 7 days.',
+        model: SUMMARY_MODEL,
+        promptVersion: 'v1',
+        createdAt: new Date(SUMMARY_CREATED_AT),
+      },
+      {
+        riskPredictionId: predictionId(ids.activeLearner, '2026-02-15', 'v1'),
+        summary: 'Active on 2 of 14 days.',
+        model: SUMMARY_MODEL,
+        promptVersion: 'v1',
+        createdAt: new Date(SUMMARY_CREATED_AT),
+      },
     ]);
     await database
       .insert(predictionRun)
@@ -166,12 +213,25 @@ describe('At-risk learner API (e2e)', () => {
       .query(query);
   }
 
-  function entry(learnerId: string, riskScore: number) {
+  function entry(
+    learnerId: string,
+    riskScore: number,
+    summaryText: string | null = null,
+  ) {
     return {
       learnerId,
       enrollmentId: enrollmentOf.get(learnerId),
       riskScore,
       riskReasons: reasons,
+      weeklySummary:
+        summaryText === null
+          ? null
+          : {
+              text: summaryText,
+              generatedBy: 'llm',
+              model: SUMMARY_MODEL,
+              generatedAt: SUMMARY_CREATED_AT,
+            },
     };
   }
 
@@ -184,12 +244,23 @@ describe('At-risk learner API (e2e)', () => {
       modelVersion: 'v2',
       // Equal scores follow the learner ID.
       learners: [
-        entry(ids.submittingLearner, 0.9),
+        entry(ids.submittingLearner, 0.9, 'No clicks in the last 7 days.'),
         entry(ids.activeLearner, 0.7),
         entry(extraLearners[0] ?? '', 0.6),
         entry(extraLearners[2] ?? '', 0.6),
       ],
     });
+  });
+
+  it('shows only the summary of the listed prediction, not of another run', async () => {
+    const response = await list(ids.openRun).expect(200);
+    const active = (
+      response.body as {
+        learners: { learnerId: string; weeklySummary: unknown }[];
+      }
+    ).learners.find((row) => row.learnerId === ids.activeLearner);
+    // The v1 prediction of the same week has a summary; the listed v2 one has not.
+    expect(active?.weeklySummary).toBeNull();
   });
 
   it('lists each risk reason as feature, then value', async () => {
@@ -287,7 +358,7 @@ describe('At-risk learner API (e2e)', () => {
       courseRunId: ids.openRun,
       asOfDate: '2026-02-15',
       modelVersion: 'v1',
-      learners: [entry(ids.activeLearner, 0.95)],
+      learners: [entry(ids.activeLearner, 0.95, 'Active on 2 of 14 days.')],
     });
   });
 });

@@ -77,6 +77,13 @@ The results for each setup are as follows.
   nulls last, and with that index the query did not stop after 50 rows but read and sorted all 4,916
   rows at or above the threshold.
 
+The results above were measured on 2026-12-12, before the migration `0004_weekly_summary.sql` added
+the table `weekly_summary`, which the query now left-joins
+([ADR 0034](../adr/0034-weekly-summary-storage.md)). On 2026-12-13, `compare-indexes.mjs` ran again
+after that migration, on the same data with no summary rows. With the chosen indexes, the query plan
+stayed the same, and the median was 0.086 ms with 156 pages read. The 100 more pages come from one
+lookup in the unique index of `weekly_summary` for each of the 50 listed learners.
+
 ## API response time
 
 `measure-api-latency.mjs` measures as follows.
