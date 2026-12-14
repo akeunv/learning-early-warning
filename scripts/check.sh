@@ -95,6 +95,9 @@ docker run --rm -v "$docker_mount:/repo:ro" -v trivy-cache:/root/.cache "$TRIVY_
 step "Markdown lint (markdownlint-cli2)"
 npx markdownlint-cli2
 
+step "English and Korean document pairs (check-doc-pairs.mjs)"
+node scripts/check-doc-pairs.mjs
+
 step "Internal link check (lychee --offline)"
 docker run --rm -v "$docker_mount:/repo" -w /repo "$LYCHEE_IMAGE" \
   --offline --no-progress --include-fragments \

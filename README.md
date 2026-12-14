@@ -563,6 +563,7 @@ The script runs the following checks in this order.
 | Terraform lint | TFLint, with its recommended Terraform rules | `infra/` |
 | Infrastructure configuration scan | Trivy | `infra/`; fails on any finding, except the ones that a comment in the code marks as an exception with its reason |
 | Markdown lint | markdownlint-cli2 | Markdown files in the repository |
+| English and Korean document pairs | `scripts/check-doc-pairs.mjs` | Each `X.md` has `X.ko.md` with the same top link, link language, headings and number of code blocks |
 | Internal link check | lychee, offline | Links between files in the repository, including links to headings |
 | Secret scan | gitleaks | The files that git can commit, and the git history |
 

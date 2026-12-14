@@ -528,6 +528,7 @@ bash scripts/check.sh
 | Terraform 린트 | TFLint (권장 Terraform 규칙) | `infra/` |
 | 인프라 설정 스캔 | Trivy | `infra/`. 코드의 주석이 이유와 함께 예외로 표시한 것을 빼고, 지적이 하나라도 있으면 실패 |
 | Markdown 린트 | markdownlint-cli2 | 저장소 안의 Markdown 파일 |
+| 영어판과 한국어판 짝 | `scripts/check-doc-pairs.mjs` | `X.md`마다 `X.ko.md`가 있고, 상단 링크, 링크 언어, 제목, 코드 블록 수가 맞는지 |
 | 내부 링크 검사 | lychee (오프라인) | 저장소 안 파일 사이의 링크, 제목으로 가는 링크 포함 |
 | 비밀 스캔 | gitleaks | git이 커밋할 수 있는 파일과 git 기록 |
 
