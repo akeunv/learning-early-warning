@@ -17,7 +17,7 @@ API와 작업자(worker) 사이의 큐(queue, [ADR 0011](../adr/0011-learning-ev
 | k6 | 2.4.0, Docker 이미지로 API와 같은 네트워크에서 실행 |
 | 이벤트 저장소 | 별도 MongoDB 데이터베이스 `learning_early_warning_measurement` |
 | 작업자 | 프로세스 하나가 이벤트를 차례로 저장 (스택 기본 구성) |
-| 요청 내용 | 새 이벤트 ID를 가진 합성 `material_viewed` 이벤트 10건, [학습 이벤트 계약](../adr/0014-learning-event-contract.ko.md)으로 검사 |
+| 요청 내용 | 새 이벤트 ID를 가진 합성 `material_viewed` 이벤트 10건, 학습 이벤트 계약([ADR 0014](../adr/0014-learning-event-contract.ko.md))으로 검사 |
 
 다른 작업자가 큐에서 작업을 가져가지 않도록 스택의 API와 작업자는 멈추고, 측정용 API와 작업자만
 실행했습니다. `scripts/measurement/`에서 다음의 두 스크립트를 사용합니다.
@@ -48,8 +48,8 @@ API와 작업자(worker) 사이의 큐(queue, [ADR 0011](../adr/0011-learning-ev
 `npm ci`를 마치고 [빌드와 실행](../../README.ko.md#빌드와-실행)의 스택이 실행 중일 때 저장소
 루트에서 실행합니다.
 
-1. [주의 학습자 쿼리 측정](at-risk-query.ko.md#측정을-다시-하는-법)의 `prepare-database.sh`로
-   PostgreSQL 측정 데이터베이스를 만듭니다.
+1. 주의 학습자 쿼리 측정의 [측정을 다시 하는 법](at-risk-query.ko.md#측정을-다시-하는-법)에 있는
+   `prepare-database.sh`로 PostgreSQL 측정 데이터베이스를 만듭니다.
 2. 스택의 API와 작업자를 멈추고, 측정 데이터베이스에 연결한 API와 작업자를 실행합니다.
 
    ```bash
