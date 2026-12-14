@@ -18,7 +18,7 @@ The environment and setup are as follows.
 | k6 | 2.4.0, run from its Docker image on the same network as the API |
 | Event store | A separate MongoDB database, `learning_early_warning_measurement` |
 | Worker | One process that stores the events one after another (the default of the stack) |
-| Request body | 10 synthetic `material_viewed` events with new event IDs, checked against the [learning event contract](../adr/0014-learning-event-contract.md) |
+| Request body | 10 synthetic `material_viewed` events with new event IDs, checked against the learning event contract ([ADR 0014](../adr/0014-learning-event-contract.md)) |
 
 The stack's own API and worker were stopped so that no other worker took jobs from the queue, and
 only the measurement API and worker ran. The measurement uses the following two scripts in
@@ -52,8 +52,9 @@ number of events waiting in the queue at once.
 Run the commands at the repository root after `npm ci`, while the stack of
 [Build and run](../../README.md#build-and-run) is running.
 
-1. Create the PostgreSQL measurement database with `prepare-database.sh` of
-   [At-risk learner query measurement](at-risk-query.md#repeating-the-measurement).
+1. Create the PostgreSQL measurement database with `prepare-database.sh`, as in
+   [Repeating the measurement](at-risk-query.md#repeating-the-measurement) of At-risk learner query
+   measurement.
 2. Stop the stack's API and worker, and start an API and a worker connected to the measurement
    databases.
 
